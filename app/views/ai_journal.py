@@ -8,13 +8,13 @@ from datetime import date as date_type
 from flask import (
     Blueprint, render_template, redirect, url_for, flash, request, session,
     jsonify, make_response, Response, stream_with_context,
-    copy_current_request_context,
+    copy_current_request_context, current_app,
 )
 import queue
 import threading
 from flask_login import login_required, current_user
 
-from app.extensions import db
+from app.extensions import db, limiter
 from app.models.ai_config import UserAIConfig
 from app.models.ai_draft import AIDraft
 from app.models.user import User
@@ -180,6 +180,44 @@ def upload():
         has_config=bool(config),
         draft_count=draft_count,
     )
+
+
+@bp.route("/quick", methods=["POST"])
+@login_required
+@limiter.limit("30/hour")
+def quick_capture():
+    """撮影した証憑をその場で解析し、下書き保存してトップへ戻る。
+
+    仕訳案のプレビューは行わず、REST API の ``/ai/analyze`` と同じ処理
+    (``_perform_analyze``) を Webhook 通知付きで実行する。
+    """
+    image_file = request.files.get("image_file")
+    if not image_file or not image_file.filename:
+        flash("画像ファイルを選択してください。", "danger")
+        return redirect(url_for("dashboard.index"))
+
+    from app.services.api_ops import ApiError
+    from app.views.api import _perform_analyze
+
+    try:
+        _perform_analyze(
+            get_effective_user_id(),
+            image_file.read(),
+            image_file.content_type,
+            request.form.get("comment", ""),
+            notify=True,
+        )
+    except ApiError as exc:
+        flash(exc.message, "danger")
+        return redirect(url_for("dashboard.index"))
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("quick capture failed")
+        flash("解析中にエラーが発生しました。もう一度お試しください。", "danger")
+        return redirect(url_for("dashboard.index"))
+
+    flash("写真を受け付けました。AI仕訳の下書きを作成しました。", "success")
+    return redirect(url_for("dashboard.index"))
 
 
 @bp.route("/analyze", methods=["POST"])

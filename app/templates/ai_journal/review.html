@@ -63,19 +63,22 @@
     <script nonce="{{ csp_nonce }}">
       var _closedPeriods = {{ (closed_periods or {})|tojson }};
       var _restrictedBefore = {{ restricted_before_year|tojson }};
+      var _draftDate = {{ (selected.date or '')|tojson }};
+      var _categoryCode = {{ (selected.lines[0].account_code if selected.lines else '')|tojson }};
+      var _paymentCode = {{ (selected.lines[1].account_code if selected.lines|length > 1 else '')|tojson }};
     </script>
     <div class="tab-content">
       <!-- かんたんモード -->
       <div class="tab-pane fade {{ 'show active' if active_tab != 'advanced' }}" id="simpleMode" role="tabpanel">
         <div x-data="aiSimpleForm({
-          categoryCode: '{{ selected.lines[0].account_code if selected.lines else '' }}',
-          paymentCode: '{{ selected.lines[1].account_code if selected.lines|length > 1 else '' }}'
+          categoryCode: _categoryCode,
+          paymentCode: _paymentCode
         })">
         <form method="POST" id="simpleForm"
               x-data="fiscalPeriodChecker({
                 closedPeriods: _closedPeriods,
                 restrictedBefore: _restrictedBefore,
-                dateValue: '{{ selected.date or '' }}'
+                dateValue: _draftDate
               })">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="mode" value="simple">
@@ -164,7 +167,7 @@
           <div x-data="fiscalPeriodChecker({
             closedPeriods: _closedPeriods,
             restrictedBefore: _restrictedBefore,
-            dateValue: '{{ selected.date or '' }}'
+            dateValue: _draftDate
           })">
           <div class="row mb-3">
             <div class="col-md-3">

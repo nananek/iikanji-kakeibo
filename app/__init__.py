@@ -176,6 +176,18 @@ def create_app(config_class=Config):
         # Auditor exit: always allow
         if endpoint == "auditor.exit_acting":
             return
+        # セッションに保存された権限レベルは切替時の値なので、グラントが
+        # 後から変更されていれば現在値に合わせる。Lv3 → Lv2 の降格後も
+        # 古い Lv3 セッションで書き込みできてしまうのを防ぐ。
+        owner_id = session.get("acting_as_user_id")
+        if owner_id:
+            from app.models.audit import AuditGrant
+            grant = AuditGrant.query.filter_by(
+                owner_user_id=owner_id, auditor_user_id=cu.id
+            ).first()
+            if grant is not None:
+                session["acting_as_permission_level"] = grant.permission_level
+                perm = grant.permission_level
         # 有償ゲート: 代理閲覧中、auditor 側または顧問先 owner 側のいずれかで
         # 顧問枠エンタイトルメントが必要。両者とも未契約 (= billing 側で枠が
         # 失効した) なら代理閲覧を即時終了させて auditor 自身のダッシュボードへ。
