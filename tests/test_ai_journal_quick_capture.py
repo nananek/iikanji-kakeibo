@@ -1,6 +1,7 @@
 """トップの「写真を撮って仕訳する」クイック撮影のテスト"""
 
 import io
+import re
 from unittest.mock import patch
 
 from app.models.ai_config import UserAIConfig
@@ -45,14 +46,29 @@ def _flashes(client):
         return sess.get("_flashes", [])
 
 
-def _post_image(client, *, mime="image/png", data=None):
+def _post_image(client, *, mime="image/png", data=None, xhr=False):
     return client.post(
         "/ai-journal/quick",
         data=data if data is not None else {
             "image_file": (io.BytesIO(_png_bytes()), "x.png", mime),
         },
         content_type="multipart/form-data",
+        headers={"X-Requested-With": "XMLHttpRequest"} if xhr else None,
     )
+
+
+def _add_draft(db, user_id, *, status="analyzed"):
+    draft = AIDraft(
+        user_id=user_id,
+        image_key="",
+        image_mime="image/png",
+        file_hash="0" * 64,
+        suggestions_json="[]",
+        status=status,
+    )
+    db.session.add(draft)
+    db.session.commit()
+    return draft
 
 
 class TestDashboardCaptureEntry:
@@ -61,7 +77,22 @@ class TestDashboardCaptureEntry:
         assert resp.status_code == 200
         html = resp.data.decode()
         assert "写真を撮って仕訳する" in html
+        assert "フォトライブラリから選ぶ" in html
+        assert "画像を選択して仕訳する" in html
+        assert "送信完了。" in html
         assert 'capture="environment"' in html
+        assert "quick-capture-touch" in html
+        assert "quick-capture-desktop" in html
+
+        camera_input = re.search(
+            r'<input[^>]*id="quickCameraInput"[^>]*>', html
+        ).group(0)
+        library_input = re.search(
+            r'<input[^>]*id="quickLibraryInput"[^>]*>', html
+        ).group(0)
+        assert 'capture="environment"' in camera_input
+        assert "capture" not in library_input
+
         # ダッシュボード見出しより前に置かれている
         assert html.index("写真を撮って仕訳する") < html.index(
             '<h2 class="mb-4"><i class="bi bi-speedometer2"></i> ダッシュボード</h2>'
@@ -76,6 +107,7 @@ class TestDashboardCaptureEntry:
         )
         db.session.add(grant)
         db.session.commit()
+        _add_draft(db, user.id)
         with logged_in_client.session_transaction() as sess:
             sess["_user_id"] = str(auditor.id)
             sess["acting_as_user_id"] = user.id
@@ -83,7 +115,26 @@ class TestDashboardCaptureEntry:
 
         resp = logged_in_client.get("/")
         assert resp.status_code == 200
-        assert "写真を撮って仕訳する" not in resp.data.decode()
+        html = resp.data.decode()
+        assert "写真を撮って仕訳する" not in html
+        assert "未処理のAI仕訳下書き" not in html
+
+
+class TestDashboardDraftNotice:
+    def test_shows_pending_draft_count(self, db, logged_in_client, user):
+        _add_draft(db, user.id, status="analyzed")
+        _add_draft(db, user.id, status="analyzed")
+        _add_draft(db, user.id, status="temp")
+
+        resp = logged_in_client.get("/")
+        html = resp.data.decode()
+        assert "未処理のAI仕訳下書きが 2 件あります" in html
+        assert 'href="/ai-journal/drafts"' in html
+
+    def test_no_notice_without_pending_drafts(self, db, logged_in_client, user):
+        _add_draft(db, user.id, status="temp")
+        resp = logged_in_client.get("/")
+        assert "未処理のAI仕訳下書き" not in resp.data.decode()
 
 
 class TestQuickCapture:
@@ -107,6 +158,34 @@ class TestQuickCapture:
             "success",
             "写真を受け付けました。AI仕訳の下書きを作成しました。",
         ) in _flashes(logged_in_client)
+
+    def test_xhr_success_returns_json(self, db, logged_in_client, user):
+        _ai_config(db, user.id)
+        with patch("app.services.ai_receipt.analyze_and_suggest") as mock_a, \
+             patch("app.views.api.store_image_with_thumbnail"), \
+             patch("app.views.api._send_draft_notification"):
+            mock_a.return_value = [_suggestion()]
+            resp = _post_image(logged_in_client, xhr=True)
+
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["ok"] is True
+        assert body["redirect"] == "/"
+        assert body["draft_id"]
+        draft = db.session.query(AIDraft).filter_by(user_id=user.id).one()
+        assert draft.id == body["draft_id"]
+        assert (
+            "success",
+            "写真を受け付けました。AI仕訳の下書きを作成しました。",
+        ) in _flashes(logged_in_client)
+
+    def test_xhr_error_returns_json(self, db, logged_in_client, user):
+        resp = _post_image(logged_in_client, xhr=True)
+        assert resp.status_code == 400
+        body = resp.get_json()
+        assert body["ok"] is False
+        assert "AI API設定" in body["error"]
+        assert db.session.query(AIDraft).count() == 0
 
     def test_missing_file(self, db, logged_in_client, user):
         resp = logged_in_client.post(

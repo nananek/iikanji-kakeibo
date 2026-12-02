@@ -186,21 +186,31 @@ def upload():
 @login_required
 @limiter.limit("30/hour")
 def quick_capture():
-    """撮影した証憑をその場で解析し、下書き保存してトップへ戻る。
+    """撮影・選択した証憑をその場で解析し、下書き保存してトップへ戻る。
 
     仕訳案のプレビューは行わず、REST API の ``/ai/analyze`` と同じ処理
     (``_perform_analyze``) を Webhook 通知付きで実行する。
+
+    ダッシュボードの XHR からは JSON を返す。画像の送信完了はブラウザ側の
+    ``upload.load`` で判定し、解析中でもページを閉じてよいことを伝える。
     """
+    is_xhr = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
+    def error_response(message, status=400):
+        if is_xhr:
+            return jsonify({"ok": False, "error": message}), status
+        flash(message, "danger")
+        return redirect(url_for("dashboard.index"))
+
     image_file = request.files.get("image_file")
     if not image_file or not image_file.filename:
-        flash("画像ファイルを選択してください。", "danger")
-        return redirect(url_for("dashboard.index"))
+        return error_response("画像ファイルを選択してください。")
 
     from app.services.api_ops import ApiError
     from app.views.api import _perform_analyze
 
     try:
-        _perform_analyze(
+        draft, _ = _perform_analyze(
             get_effective_user_id(),
             image_file.read(),
             image_file.content_type,
@@ -208,15 +218,21 @@ def quick_capture():
             notify=True,
         )
     except ApiError as exc:
-        flash(exc.message, "danger")
-        return redirect(url_for("dashboard.index"))
+        return error_response(exc.message, exc.status)
     except Exception:
         db.session.rollback()
         current_app.logger.exception("quick capture failed")
-        flash("解析中にエラーが発生しました。もう一度お試しください。", "danger")
-        return redirect(url_for("dashboard.index"))
+        return error_response(
+            "解析中にエラーが発生しました。もう一度お試しください。", 500,
+        )
 
     flash("写真を受け付けました。AI仕訳の下書きを作成しました。", "success")
+    if is_xhr:
+        return jsonify({
+            "ok": True,
+            "draft_id": draft.id,
+            "redirect": url_for("dashboard.index"),
+        })
     return redirect(url_for("dashboard.index"))
 
 

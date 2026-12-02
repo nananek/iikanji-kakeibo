@@ -8,18 +8,68 @@
     <form method="POST" action="{{ url_for('ai_journal.quick_capture') }}"
           enctype="multipart/form-data" id="quickCaptureForm">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input type="file" name="image_file" id="quickCaptureInput"
-             accept="image/*" capture="environment" class="d-none" required>
-      <button type="button" class="btn btn-primary btn-lg w-100 py-3" id="quickCaptureButton">
-        <i class="bi bi-camera-fill fs-4 d-block mb-1"></i>
-        写真を撮って仕訳する
-      </button>
+      <input type="file" id="quickCameraInput"
+             accept="image/*" capture="environment" class="d-none">
+      <input type="file" id="quickLibraryInput" accept="image/*" class="d-none">
+      <div class="quick-capture-touch row g-2">
+        <div class="col-12 col-sm-6">
+          <button type="button" class="btn btn-primary btn-lg w-100 py-3"
+                  id="quickCameraButton">
+            <i class="bi bi-camera-fill fs-4 d-block mb-1"></i>
+            写真を撮って仕訳する
+          </button>
+        </div>
+        <div class="col-12 col-sm-6">
+          <button type="button" class="btn btn-outline-primary btn-lg w-100 py-3"
+                  id="quickLibraryButton">
+            <i class="bi bi-images fs-4 d-block mb-1"></i>
+            フォトライブラリから選ぶ
+          </button>
+        </div>
+      </div>
+      <div class="quick-capture-desktop">
+        <button type="button" class="btn btn-primary btn-lg w-100 py-3"
+                id="quickDesktopButton">
+          <i class="bi bi-image-fill fs-4 d-block mb-1"></i>
+          画像を選択して仕訳する
+        </button>
+      </div>
+      <div class="mt-3" id="quickCaptureStatus" aria-live="polite" hidden>
+        <div id="quickCaptureUploading">
+          <div class="d-flex align-items-center gap-2 small text-muted">
+            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+            <span>送信中... <span id="quickCapturePercent">0</span>%</span>
+          </div>
+          <div class="progress mt-2" style="height: 6px;">
+            <div class="progress-bar progress-bar-striped progress-bar-animated"
+                 id="quickCaptureProgress" style="width: 0%;"
+                 role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                 aria-valuenow="0"></div>
+          </div>
+        </div>
+        <div id="quickCaptureSent" class="alert alert-success mb-0" hidden>
+          <i class="bi bi-check-circle-fill"></i>
+          <strong>送信完了。</strong>
+          解析はサーバーで続きます。このまま画面を閉じて大丈夫です。
+        </div>
+        <div id="quickCaptureError" class="alert alert-danger mb-0" hidden></div>
+      </div>
     </form>
     <p class="text-muted text-center mt-2 mb-0">
-      撮影した証憑をAIが解析して下書きに保存します
+      撮影・選択した証憑をAIが解析して下書きに保存します
     </p>
   </div>
 </div>
+{% if pending_draft_count %}
+<div class="text-end mb-4">
+  <a href="{{ url_for('ai_journal.drafts') }}"
+     class="small text-muted text-decoration-none">
+    <i class="bi bi-inbox"></i>
+    未処理のAI仕訳下書きが {{ pending_draft_count }} 件あります
+    <i class="bi bi-chevron-right"></i>
+  </a>
+</div>
+{% endif %}
 {% endif %}
 
 <h2 class="mb-4"><i class="bi bi-speedometer2"></i> ダッシュボード</h2>
@@ -216,19 +266,174 @@ new Chart(ctx, {
 
 (function () {
   var form = document.getElementById('quickCaptureForm');
-  var input = document.getElementById('quickCaptureInput');
-  var button = document.getElementById('quickCaptureButton');
-  if (!form || !input || !button) return;
+  if (!form) return;
 
-  button.addEventListener('click', function () {
-    input.click();
+  var cameraInput = document.getElementById('quickCameraInput');
+  var libraryInput = document.getElementById('quickLibraryInput');
+  var cameraButton = document.getElementById('quickCameraButton');
+  var libraryButton = document.getElementById('quickLibraryButton');
+  var desktopButton = document.getElementById('quickDesktopButton');
+  var statusBox = document.getElementById('quickCaptureStatus');
+  var uploadingBox = document.getElementById('quickCaptureUploading');
+  var sentBox = document.getElementById('quickCaptureSent');
+  var errorBox = document.getElementById('quickCaptureError');
+  var progressBar = document.getElementById('quickCaptureProgress');
+  var percentLabel = document.getElementById('quickCapturePercent');
+  var csrfInput = form.querySelector('input[name="csrf_token"]');
+  var xhr = null;
+  var sent = false;
+
+  function setBusy(busy) {
+    cameraButton.disabled = busy;
+    libraryButton.disabled = busy;
+    desktopButton.disabled = busy;
+  }
+
+  function reset() {
+    xhr = null;
+    sent = false;
+    setBusy(false);
+    statusBox.hidden = true;
+    uploadingBox.hidden = false;
+    sentBox.hidden = true;
+    errorBox.hidden = true;
+    errorBox.className = 'alert alert-danger mb-0';
+    errorBox.textContent = '';
+    progressBar.style.width = '0%';
+    progressBar.setAttribute('aria-valuenow', '0');
+    progressBar.classList.add('progress-bar-animated', 'progress-bar-striped');
+    percentLabel.textContent = '0';
+    cameraInput.value = '';
+    libraryInput.value = '';
+  }
+
+  function showError(message) {
+    reset();
+    statusBox.hidden = false;
+    errorBox.hidden = false;
+    errorBox.textContent = message;
+  }
+
+  function showPostSendWarning() {
+    errorBox.hidden = false;
+    errorBox.className = 'alert alert-warning mb-0';
+    errorBox.textContent =
+      '結果を受信できませんでしたが、送信は完了しています。' +
+      '解析はサーバーで続くため、AI仕訳の下書きをご確認ください。';
+  }
+
+  function upload(file) {
+    if (!file || xhr) return;
+
+    reset();
+    setBusy(true);
+    statusBox.hidden = false;
+
+    var data = new FormData();
+    data.append('csrf_token', csrfInput ? csrfInput.value : '');
+    data.append('image_file', file);
+
+    xhr = new XMLHttpRequest();
+    xhr.open('POST', form.action, true);
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    xhr.timeout = 180000;
+
+    xhr.upload.addEventListener('progress', function (ev) {
+      if (!ev.lengthComputable) return;
+      var pct = Math.min(100, Math.round(ev.loaded / ev.total * 100));
+      progressBar.style.width = pct + '%';
+      progressBar.setAttribute('aria-valuenow', String(pct));
+      percentLabel.textContent = pct;
+    });
+
+    // リクエストボディの送信が終わった時点で「閉じてよい」と伝える。
+    // サーバーはこの後も解析を続け、下書きはレスポンス前に commit される。
+    xhr.upload.addEventListener('load', function () {
+      sent = true;
+      uploadingBox.hidden = true;
+      sentBox.hidden = false;
+      progressBar.style.width = '100%';
+      progressBar.setAttribute('aria-valuenow', '100');
+      progressBar.classList.remove(
+        'progress-bar-animated', 'progress-bar-striped'
+      );
+    });
+
+    xhr.upload.addEventListener('error', function () {
+      if (!sent) {
+        showError('送信に失敗しました。通信環境を確認してもう一度お試しください。');
+      }
+    });
+
+    xhr.onload = function () {
+      var body = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch (e) {
+        body = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && body && body.ok) {
+        window.location.href = body.redirect || '/';
+        return;
+      }
+
+      // ログイン切れや権限エラーでリダイレクトされた場合は HTML が返る。
+      // その画面 (フラッシュメッセージ付き) へ移動する。
+      if (xhr.status >= 200 && xhr.status < 300 && !body) {
+        window.location.href = xhr.responseURL || '/';
+        return;
+      }
+
+      var message = (body && body.error) ||
+        '解析に失敗しました。もう一度お試しください。';
+      if (xhr.status === 429) {
+        message = '送信回数の上限に達しました。しばらく待ってからお試しください。';
+      }
+      showError(message);
+    };
+
+    xhr.onerror = function () {
+      if (sent) {
+        showPostSendWarning();
+      } else {
+        showError('送信に失敗しました。通信環境を確認してもう一度お試しください。');
+      }
+    };
+
+    xhr.ontimeout = function () {
+      if (sent) {
+        showPostSendWarning();
+      } else {
+        showError('送信がタイムアウトしました。通信環境を確認してもう一度お試しください。');
+      }
+    };
+
+    xhr.send(data);
+  }
+
+  cameraButton.addEventListener('click', function () {
+    cameraInput.click();
   });
 
-  input.addEventListener('change', function () {
-    if (!input.files || input.files.length === 0) return;
-    button.disabled = true;
-    button.innerHTML = '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>解析中...';
-    form.submit();
+  libraryButton.addEventListener('click', function () {
+    libraryInput.click();
+  });
+
+  desktopButton.addEventListener('click', function () {
+    libraryInput.click();
+  });
+
+  cameraInput.addEventListener('change', function () {
+    if (cameraInput.files && cameraInput.files[0]) {
+      upload(cameraInput.files[0]);
+    }
+  });
+
+  libraryInput.addEventListener('change', function () {
+    if (libraryInput.files && libraryInput.files[0]) {
+      upload(libraryInput.files[0]);
+    }
   });
 })();
 </script>

@@ -346,3 +346,25 @@ tr:not(.table-info):not(.table-light):not(.table-dark):not(.table-secondary) > .
     font-size: 0.7rem;
   }
 }
+
+/* ダッシュボードのクイック撮影
+   タッチ端末はカメラ / フォトライブラリの 2 ボタン、PC はファイル選択 1 ボタン。
+   `capture` は PC では無視されるため、ボタンを分けても意味がない。
+   `any-pointer` にすることで、タッチ対応ノート PC やキーボード付き
+   iPad でもカメラ / ライブラリの導線を残す。
+   なお iOS の「フォトライブラリ」は OS の選択シートを経由する
+   (Web からアルバムを直接開く API はない)。 */
+.quick-capture-touch {
+  display: none;
+}
+.quick-capture-desktop {
+  display: block;
+}
+@media (any-pointer: coarse) {
+  .quick-capture-touch {
+    display: flex;
+  }
+  .quick-capture-desktop {
+    display: none;
+  }
+}
