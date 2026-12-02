@@ -2,6 +2,26 @@
 {% block title %}ダッシュボード - いいかんじ™家計簿{% endblock %}
 
 {% block content %}
+{% if audit_permission_level is none or audit_permission_level >= 3 %}
+<div class="card shadow-sm mb-4 border-primary">
+  <div class="card-body">
+    <form method="POST" action="{{ url_for('ai_journal.quick_capture') }}"
+          enctype="multipart/form-data" id="quickCaptureForm">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="file" name="image_file" id="quickCaptureInput"
+             accept="image/*" capture="environment" class="d-none" required>
+      <button type="button" class="btn btn-primary btn-lg w-100 py-3" id="quickCaptureButton">
+        <i class="bi bi-camera-fill fs-4 d-block mb-1"></i>
+        写真を撮って仕訳する
+      </button>
+    </form>
+    <p class="text-muted text-center mt-2 mb-0">
+      撮影した証憑をAIが解析して下書きに保存します
+    </p>
+  </div>
+</div>
+{% endif %}
+
 <h2 class="mb-4"><i class="bi bi-speedometer2"></i> ダッシュボード</h2>
 
 <div class="row mb-4">
@@ -193,5 +213,23 @@ new Chart(ctx, {
     }
   }
 });
+
+(function () {
+  var form = document.getElementById('quickCaptureForm');
+  var input = document.getElementById('quickCaptureInput');
+  var button = document.getElementById('quickCaptureButton');
+  if (!form || !input || !button) return;
+
+  button.addEventListener('click', function () {
+    input.click();
+  });
+
+  input.addEventListener('change', function () {
+    if (!input.files || input.files.length === 0) return;
+    button.disabled = true;
+    button.innerHTML = '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>解析中...';
+    form.submit();
+  });
+})();
 </script>
 {% endblock %}
