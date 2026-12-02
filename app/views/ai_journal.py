@@ -14,7 +14,7 @@ import queue
 import threading
 from flask_login import login_required, current_user
 
-from app.extensions import db
+from app.extensions import db, limiter
 from app.models.ai_config import UserAIConfig
 from app.models.ai_draft import AIDraft
 from app.models.user import User
@@ -184,6 +184,7 @@ def upload():
 
 @bp.route("/quick", methods=["POST"])
 @login_required
+@limiter.limit("30/hour")
 def quick_capture():
     """撮影した証憑をその場で解析し、下書き保存してトップへ戻る。
 
