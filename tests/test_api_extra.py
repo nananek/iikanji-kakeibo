@@ -693,3 +693,81 @@ class TestReportsApi:
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["tax_summary"]["social_insurance"]["total"] == 1000
+
+
+class TestAccountsApi:
+    """GET /api/v1/accounts — 下書き編集の科目選択用"""
+
+    def test_no_auth(self, client):
+        assert client.get("/api/v1/accounts").status_code == 401
+
+    def test_lists_active_accounts(self, client, auth_header, accounts):
+        resp = client.get("/api/v1/accounts", headers=auth_header)
+        assert resp.status_code == 200
+        body = resp.get_json()
+        assert body["ok"] is True
+        codes = {a["code"] for a in body["accounts"]}
+        assert {"1010", "1020", "2010"} <= codes
+        first = body["accounts"][0]
+        assert {"code", "name", "type_code", "normal_balance", "is_active"} <= set(first)
+
+    def test_includes_inactive_on_request(self, db, client, auth_header, accounts):
+        accounts["1010"].is_active = False
+        db.session.commit()
+
+        active = client.get("/api/v1/accounts", headers=auth_header).get_json()
+        all_accts = client.get(
+            "/api/v1/accounts?include_inactive=1", headers=auth_header
+        ).get_json()
+        assert len(all_accts["accounts"]) == len(active["accounts"]) + 1
+
+
+class TestDraftImageApi:
+    """GET /api/v1/ai/drafts/<id>/image"""
+
+    def _make_draft(self, db, user):
+        import hashlib
+        from app.services.storage import make_storage_key, store_image_with_thumbnail
+
+        png = _png_bytes()
+        draft = AIDraft(
+            user_id=user.id, image_key="", image_mime="image/png",
+            file_hash=hashlib.sha256(png).hexdigest(), file_size=len(png),
+            suggestions_json='[{"title": "t", "date": "2025-01-01", "entry_description": "d", "lines": []}]',
+            status="analyzed",
+        )
+        db.session.add(draft)
+        db.session.flush()
+        key = make_storage_key(draft.user_id, draft.id, "image/png")
+        store_image_with_thumbnail(key, png, "image/png")
+        draft.image_key = key
+        db.session.commit()
+        return draft
+
+    def test_returns_image(self, db, client, user, auth_header):
+        draft = self._make_draft(db, user)
+        resp = client.get(f"/api/v1/ai/drafts/{draft.id}/image", headers=auth_header)
+        assert resp.status_code == 200
+        assert resp.mimetype == "image/png"
+        assert len(resp.data) > 0
+
+    def test_thumb(self, db, client, user, auth_header):
+        draft = self._make_draft(db, user)
+        resp = client.get(
+            f"/api/v1/ai/drafts/{draft.id}/image?size=thumb", headers=auth_header
+        )
+        assert resp.status_code == 200
+
+    def test_missing_draft(self, client, auth_header):
+        resp = client.get("/api/v1/ai/drafts/99999/image", headers=auth_header)
+        assert resp.status_code == 404
+
+    def test_idor_other_user(self, db, client, user, auth_header):
+        from app.models.user import User
+        other = User(username="other2", email="o2@example.com", user_type="personal")
+        other.set_password("pw")
+        db.session.add(other)
+        db.session.commit()
+        draft = self._make_draft(db, other)
+        resp = client.get(f"/api/v1/ai/drafts/{draft.id}/image", headers=auth_header)
+        assert resp.status_code == 404

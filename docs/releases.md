@@ -5,6 +5,33 @@ title: リリースノート
 
 # リリースノート
 
+## v4.5.0
+
+**マイナーリリース** — Android アプリ「AI証憑仕訳 for いいかんじ™家計簿」が使う REST API を追加し、OAuth の戻り先でネイティブアプリの private-use scheme を許可した。既存の Web / REST API の挙動は変わりません。pytest 2096 件 + E2E 66 件が CI で pass。
+
+### Android アプリ向け API
+
+- `GET /api/v1/ai/drafts/<id>/image` を追加 (`?size=thumb` でサムネイル)。下書き編集画面が証憑画像を表示するために使う。スコープは `ai:analyze`
+- `GET /api/v1/accounts` を追加 (`include_inactive=1` で無効科目も含む)。下書き編集の科目選択用。スコープは `journals:read` (API キーに `accounts:read` が無いため)
+- `POST /oauth/register` の `redirect_uris` に RFC 8252 §7.1 の private-use scheme (`com.example.app:/callback` 形式。`://` は不可、スキームにドット必須) を許可。認可コード + PKCE のパブリッククライアント向けで、`https` と `http://localhost` の扱いは従来どおり (ポート付きも可)
+
+追加のみで、既存エンドポイントのリクエスト/レスポンスは不変です。`client-py` の更新は不要。
+
+### Android アプリ
+
+- 配布: <https://nananek.github.io/iikanji-kakeibo-ai-for-android/> (F-Droid リポジトリ)
+- 撮影 / フォトアルバム、AI 下書きの一覧と編集、未送信、送信エラー履歴。Wi-Fi 接続時にまとめて送信し、ログインはパスキー (OAuth 2.1 + PKCE)
+- アプリはこのリリース以降のサーバーを要求します。旧版のサーバーでは `/oauth/register` が `redirect_uri が不正です` を返します
+
+### 依存関係の更新 (Dependabot #493, #494, #495)
+
+- **Python 依存** (requirements.txt):
+  - boto3 >=1.44.10 → >=1.44.16 (#495)
+  - httpx >=0.28.1 → >=0.29.0 (#494)
+  - pyotp >=2.12.1 → >=2.12.2 (#493)
+
+メジャー更新なし。
+
 ## v4.4.1
 
 **パッチリリース** — クイック撮影で画像の送信完了時点から画面を閉じられるようにし、フォトライブラリからの選択と未処理下書きの件数表示を追加。pytest 2084 件 + E2E 66 件が CI で pass。

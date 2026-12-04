@@ -404,6 +404,19 @@ def ai_draft_detail(draft_id):
     return jsonify(result)
 
 
+@bp.route("/ai/drafts/<int:draft_id>/image", methods=["GET"])
+@api_key_required(scope="ai:analyze")
+def ai_draft_image(draft_id):
+    """下書き画像 API (?size=thumb でサムネイル)"""
+    draft = AIDraft.query.filter_by(id=draft_id, user_id=g.api_user_id).first()
+    if not draft or draft.status == "temp":
+        return jsonify({"error": "下書きが見つかりません。"}), 404
+    try:
+        return serve_image(draft.image_key, draft.image_mime, draft.file_hash)
+    except FileNotFoundError:
+        return jsonify({"error": "画像ファイルが見つかりません。"}), 404
+
+
 @bp.route("/ai/drafts/<int:draft_id>", methods=["DELETE"])
 @api_key_required(scope="ai:analyze", write=True)
 def ai_draft_delete(draft_id):
@@ -469,6 +482,27 @@ def api_voucher_image(voucher_id):
         return serve_image(voucher.image_key, voucher.image_mime, voucher.file_hash)
     except FileNotFoundError:
         return jsonify({"error": "画像ファイルが見つかりません。"}), 404
+
+
+# --- 勘定科目 ---
+
+
+@bp.route("/accounts", methods=["GET"])
+@api_key_required(scope="journals:read")
+def api_accounts():
+    """勘定科目一覧 API (下書き編集の科目選択用)。
+
+    科目は仕訳の付随情報なので journals:read で読める。API キーにも
+    accounts:read が無いため、意図的に journals:read を要求する。
+    """
+    try:
+        result = api_ops.list_accounts(
+            g.api_user_id,
+            include_inactive=request.args.get("include_inactive") == "1",
+        )
+    except ApiError as e:
+        return jsonify({"error": e.message}), e.status
+    return jsonify(result)
 
 
 # --- レポート API (read-only) ---

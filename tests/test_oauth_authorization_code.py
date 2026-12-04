@@ -367,3 +367,55 @@ class TestRevocation:
             "Authorization": f"Bearer {tok['access_token']}"
         })
         assert api.status_code == 401
+
+
+NATIVE_REDIRECT = "work.chromoly.kakeibo.ai:/oauth2redirect"
+
+
+class TestNativeAppRedirect:
+    """Android / iOS アプリのカスタムスキーム (RFC 8252 §7.1) を許可する"""
+
+    def test_register_allows_reverse_dns_scheme(self, client):
+        reg = _register(client, redirect=NATIVE_REDIRECT, name="いいかんじ家計簿")
+        assert reg["redirect_uris"] == [NATIVE_REDIRECT]
+
+    def test_register_rejects_scheme_without_dot(self, client):
+        resp = client.post("/oauth/register", json={
+            "client_name": "x", "redirect_uris": ["myapp:/cb"],
+        })
+        assert resp.status_code == 400
+
+    def test_register_rejects_scheme_with_host_authority(self, client):
+        resp = client.post("/oauth/register", json={
+            "client_name": "x", "redirect_uris": ["work.chromoly.kakeibo.ai://cb"],
+        })
+        assert resp.status_code == 400
+
+    def test_register_rejects_fragment(self, client):
+        resp = client.post("/oauth/register", json={
+            "client_name": "x",
+            "redirect_uris": ["work.chromoly.kakeibo.ai:/cb#frag"],
+        })
+        assert resp.status_code == 400
+
+    def test_authorize_redirects_to_native_scheme(self, logged_in_client, client):
+        verifier, challenge = _pkce()
+        reg = _register(client, redirect=NATIVE_REDIRECT)
+        resp = _authorize_post(
+            logged_in_client, reg["client_id"], challenge,
+            ["ai:analyze", "journals:create"], ["ai:analyze", "journals:create"],
+            redirect=NATIVE_REDIRECT,
+        )
+        assert resp.status_code == 302
+        loc = resp.headers["Location"]
+        assert loc.startswith("work.chromoly.kakeibo.ai:/oauth2redirect?")
+        assert "code=" in loc
+
+        code = _code_from(resp)
+        tok = client.post("/oauth/token", data={
+            "grant_type": "authorization_code", "code": code,
+            "client_id": reg["client_id"], "redirect_uri": NATIVE_REDIRECT,
+            "code_verifier": verifier,
+        })
+        assert tok.status_code == 200
+        assert tok.get_json()["access_token"].startswith("ikt_")

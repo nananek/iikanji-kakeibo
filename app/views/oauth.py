@@ -8,6 +8,7 @@
 import base64
 import hashlib
 import json
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -382,6 +383,14 @@ def device_authorize():
 # ---------------------------------------------------------------------------
 
 
+# RFC 8252 §7.1 の private-use URI scheme (ネイティブアプリの戻り先)。
+# 逆ドメイン記法 (例: work.chromoly.kakeibo.ai:/oauth2redirect) のみ許可し、
+# http / https / スキーム無しはここでは扱わない (下の分岐が受け持つ)。
+_NATIVE_REDIRECT_RE = re.compile(
+    r"\A[a-z][a-z0-9]*(?:\.[a-z0-9][a-z0-9-]*)+:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*\Z"
+)
+
+
 def _is_valid_redirect_uri(uri) -> bool:
     if not isinstance(uri, str) or not uri or len(uri) > 1000:
         return False
@@ -392,6 +401,11 @@ def _is_valid_redirect_uri(uri) -> bool:
         return True
     # ローカル開発クライアント向けに http://localhost を許可
     if p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1", "::1"):
+        return True
+    # ネイティブアプリ (Android/iOS) のカスタムスキーム。PKCE 必須のパブリック
+    # クライアントなので、リダイレクト先はアプリが自称するだけの値でよい。
+    # 権限部 (`://host`) は許可しない: private-use scheme は `scheme:/path` 形式。
+    if p.scheme not in ("http", "https") and "://" not in uri and _NATIVE_REDIRECT_RE.match(uri):
         return True
     return False
 
