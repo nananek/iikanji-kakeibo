@@ -29,6 +29,24 @@ def _get_account_balance(account):
     return c - d
 
 
+def _validate_valuation_parent(user_id, parent_code, type_code, own_code=None):
+    """評価勘定の対象資産科目を検証して Account を返す。空なら None。"""
+    if not parent_code:
+        return None
+    if type_code != "asset":
+        raise ValueError("評価勘定は資産科目にのみ設定できます。")
+    parent = Account.query.filter_by(user_id=user_id, code=parent_code).first()
+    if not parent:
+        raise ValueError("評価勘定の対象科目が見つかりません。")
+    if own_code and parent.code == own_code:
+        raise ValueError("自分自身を評価勘定の対象にはできません。")
+    if parent.account_type.code != "asset":
+        raise ValueError("評価勘定の対象は資産科目にしてください。")
+    if parent.parent_account_code:
+        raise ValueError("評価勘定の科目を対象にはできません。")
+    return parent
+
+
 def _next_code(code: str, user_id: int) -> str:
     """科目コードの末尾番号をインクリメントして未使用のコードを返す"""
     match = re.match(r"^(.*?)(\d+)$", code)
@@ -88,16 +106,28 @@ def index():
 
     expense_type = AccountType.query.filter_by(code="expense").first()
     revenue_type = AccountType.query.filter_by(code="revenue").first()
+    asset_type = AccountType.query.filter_by(code="asset").first()
 
     tax_category_labels = {k: v for k, v in TAX_CATEGORIES if k}
 
     # Alpine accountEditor 用: 科目区分ごとの有効科目リスト
     accounts_by_type = {
         at.id: [
-            {"code": a.code, "name": a.name}
+            {
+                "code": a.code,
+                "name": a.name,
+                "parent_account_code": a.parent_account_code or "",
+            }
             for a in grouped[at] if a.is_active
         ]
         for at in account_types
+    }
+
+    by_code = {a.code: a for a in accounts}
+    parent_names = {
+        a.code: by_code[a.parent_account_code].name
+        for a in accounts
+        if a.parent_account_code and a.parent_account_code in by_code
     }
 
     return render_template(
@@ -106,10 +136,12 @@ def index():
         account_types=account_types,
         expense_type_id=expense_type.id if expense_type else 0,
         revenue_type_id=revenue_type.id if revenue_type else 0,
+        asset_type_id=asset_type.id if asset_type else 0,
         tax_categories=TAX_CATEGORIES,
         tax_category_labels=tax_category_labels,
         cost_types=COST_TYPES,
         accounts_by_type=accounts_by_type,
+        parent_names=parent_names,
     )
 
 
@@ -134,6 +166,7 @@ def api_get(account_code):
         "is_active": account.is_active,
         "is_system": account.is_system,
         "system_role": account.system_role or "",
+        "parent_account_code": account.parent_account_code or "",
     }
     if copy:
         data["code"] = _next_code(account.code, get_effective_user_id())
@@ -180,14 +213,27 @@ def api_create():
     if existing:
         return jsonify({"error": "この科目コードは既に使われています。"}), 400
 
+    account_type = db.session.get(AccountType, int(account_type_id))
+    if account_type is None:
+        return jsonify({"error": "科目区分が不正です。"}), 400
+
+    parent_code = (data.get("parent_account_code") or "").strip()
+    try:
+        parent = _validate_valuation_parent(
+            get_effective_user_id(), parent_code, account_type.code
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
     account = Account(
         user_id=get_effective_user_id(),
-        account_type_id=int(account_type_id),
+        account_type_id=account_type.id,
         code=code,
         name=name,
         description=(data.get("description") or "").strip(),
         tax_category=data.get("tax_category") or None,
         cost_type=data.get("cost_type") or None,
+        parent_account_code=parent.code if parent else None,
         is_system=False,
         is_active=data.get("is_active", True),
         display_order=0,
@@ -219,7 +265,44 @@ def api_update(account_code):
     account.tax_category = data.get("tax_category") or None
     account.cost_type = data.get("cost_type") or None
 
+    user_id = get_effective_user_id()
     new_is_active = data.get("is_active", True)
+
+    # 評価勘定 (引当金) の紐づけと科目区分の整合性を先に検証する。
+    type_id = account.account_type_id
+    if not account.is_system and data.get("account_type_id"):
+        type_id = int(data["account_type_id"])
+    account_type = db.session.get(AccountType, type_id)
+    if account_type is None:
+        return jsonify({"error": "科目区分が不正です。"}), 400
+    type_code = account_type.code
+
+    children = Account.query.filter_by(
+        user_id=user_id, parent_account_code=account.code
+    ).all()
+    if type_code != "asset" and children:
+        return jsonify({
+            "error": "評価勘定がある科目は資産科目にのみできます。"
+        }), 400
+
+    if "parent_account_code" in data:
+        new_parent_code = (data.get("parent_account_code") or "").strip()
+    else:
+        new_parent_code = account.parent_account_code or ""
+    if new_parent_code:
+        if children:
+            return jsonify({
+                "error": "評価勘定がある科目は評価勘定にできません。"
+            }), 400
+        try:
+            parent = _validate_valuation_parent(
+                user_id, new_parent_code, type_code, own_code=account.code
+            )
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+    else:
+        parent = None
+    account.parent_account_code = parent.code if parent else None
 
     # 事業主勘定は無効化不可
     if account.system_role and not new_is_active:
@@ -282,15 +365,20 @@ def api_update(account_code):
             return jsonify({"error": "科目コードは10文字以内にしてください。"}), 400
 
         existing = Account.query.filter_by(
-            user_id=get_effective_user_id(), code=code
+            user_id=user_id, code=code
         ).filter(Account.code != account_code).first()
         if existing:
             return jsonify({"error": "この科目コードは既に使われています。"}), 400
 
-        account.code = code
-        account_type_id = data.get("account_type_id")
-        if account_type_id:
-            account.account_type_id = int(account_type_id)
+        old_code = account.code
+        if account_type is not None and data.get("account_type_id"):
+            account.account_type_id = type_id
+        if code != old_code:
+            # この科目を対象にしている評価勘定のリンクも追従させる。
+            Account.query.filter_by(
+                user_id=user_id, parent_account_code=old_code
+            ).update({"parent_account_code": code})
+            account.code = code
 
     db.session.commit()
 

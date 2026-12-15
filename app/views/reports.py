@@ -296,13 +296,8 @@ def bs():
                 net_income -= d - c
 
     # B/S科目の残高を計算（全期間累計）
-    assets = []
-    liabilities = []
-    equities = []
-    total_assets = 0
-    total_liabilities = 0
-    total_equity = 0
-
+    balances = {}
+    bs_accounts = []
     for acct in all_accounts:
         if acct.account_type.code not in bs_type_codes:
             continue
@@ -318,20 +313,85 @@ def bs():
         else:
             balance = c - d
 
+        balances[acct.code] = balance
+        bs_accounts.append(acct)
+
+    assets = []
+    liabilities = []
+    equities = []
+    total_assets = 0
+    total_liabilities = 0
+    total_equity = 0
+
+    for acct in bs_accounts:
+        balance = balances[acct.code]
         if balance == 0:
             continue
 
         item = {"account": acct, "balance": balance}
 
-        if acct.account_type.code == "asset":
-            assets.append(item)
-            total_assets += balance
-        elif acct.account_type.code == "liability":
+        if acct.account_type.code == "liability":
             liabilities.append(item)
             total_liabilities += balance
         elif acct.account_type.code == "equity":
             equities.append(item)
             total_equity += balance
+
+    # 資産の部: 評価勘定 (引当金) は対象の資産科目の下に入れ子で表示し、
+    # 親科目の残高は実質残高 (本来の残高 + 評価勘定残高) にする。
+    asset_accounts = [
+        a for a in bs_accounts if a.account_type.code == "asset"
+    ]
+    asset_by_code = {a.code: a for a in asset_accounts}
+    valuation_children = {}
+    orphan_valuations = []
+    for acct in asset_accounts:
+        parent_code = acct.parent_account_code
+        parent = asset_by_code.get(parent_code) if parent_code else None
+        # 親が表示対象にいない / 親自身が評価勘定の場合は通常の資産行として扱う
+        if parent is None or parent_code == acct.code or parent.parent_account_code:
+            if parent_code:
+                orphan_valuations.append(acct)
+            continue
+        valuation_children.setdefault(parent_code, []).append(acct)
+
+    linked_codes = {
+        child.code
+        for children in valuation_children.values()
+        for child in children
+    }
+    for acct in asset_accounts:
+        if acct.code in linked_codes:
+            continue
+        gross = balances[acct.code]
+        valuations = [
+            {"account": child, "balance": balances[child.code]}
+            for child in valuation_children.get(acct.code, [])
+            if balances[child.code] != 0
+        ]
+        net = gross + sum(v["balance"] for v in valuations)
+        if gross == 0 and not valuations:
+            continue
+        assets.append({
+            "account": acct,
+            "balance": net,
+            "gross": gross,
+            "valuations": valuations,
+        })
+        total_assets += net
+
+    for acct in orphan_valuations:
+        balance = balances[acct.code]
+        if balance == 0:
+            continue
+        assets.append({
+            "account": acct,
+            "balance": balance,
+            "gross": balance,
+            "valuations": [],
+        })
+        total_assets += balance
+    assets.sort(key=lambda item: item["account"].code)
 
     # 損益振替前なら当期純利益を純資産に加算
     if not has_closing:

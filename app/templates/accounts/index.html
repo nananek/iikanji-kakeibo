@@ -6,6 +6,7 @@
 <div x-data="accountEditor({
   expenseTypeId: {{ expense_type_id }},
   revenueTypeId: {{ revenue_type_id }},
+  assetTypeId: {{ asset_type_id }},
   defaultTypeId: {{ account_types[0].id }},
   accountsByType: _accountsByType
 })">
@@ -54,6 +55,9 @@
             {% endif %}
             {% if account.tax_category %}
             <span class="badge bg-warning text-dark">{{ tax_category_labels.get(account.tax_category, account.tax_category) }}</span>
+            {% endif %}
+            {% if parent_names.get(account.code) %}
+            <span class="badge bg-light text-dark border">評価勘定: {{ parent_names[account.code] }}</span>
             {% endif %}
           </td>
           <td>{{ account.description }}</td>
@@ -108,6 +112,16 @@
             {% for at in account_types %}
             <option value="{{ at.id }}">{{ at.name }}</option>
             {% endfor %}
+          </select>
+        </div>
+
+        <div class="mb-3" x-show="showParentAccount" x-cloak>
+          <label class="form-label">評価勘定の対象（資産科目）</label>
+          <select class="form-select" x-model="parentAccountCode">
+            <option value="">なし</option>
+            <template x-for="a in parentCandidates" :key="a.code">
+              <option :value="a.code" x-text="a.code + ' ' + a.name"></option>
+            </template>
           </select>
         </div>
 

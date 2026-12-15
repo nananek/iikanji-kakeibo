@@ -34,8 +34,26 @@
             {% for item in assets %}
             <tr>
               <td>{{ item.account.name }}</td>
-              <td class="text-end">&yen;{{ "{:,}".format(item.balance) }}</td>
+              <td class="text-end">
+                {% if item.balance < 0 %}-{% endif %}&yen;{{ "{:,}".format(item.balance|abs) }}
+              </td>
             </tr>
+            {% if item.valuations %}
+            <tr class="text-muted small">
+              <td class="ps-4">本来の残高</td>
+              <td class="text-end">
+                {% if item.gross < 0 %}-{% endif %}&yen;{{ "{:,}".format(item.gross|abs) }}
+              </td>
+            </tr>
+            {% for v in item.valuations %}
+            <tr class="text-muted small">
+              <td class="ps-4">{{ v.account.name }}</td>
+              <td class="text-end">
+                {% if v.balance < 0 %}-{% endif %}&yen;{{ "{:,}".format(v.balance|abs) }}
+              </td>
+            </tr>
+            {% endfor %}
+            {% endif %}
             {% endfor %}
           </tbody>
           <tfoot class="table-light">

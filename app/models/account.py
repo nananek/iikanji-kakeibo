@@ -33,6 +33,9 @@ class Account(db.Model):
     tax_category = db.Column(db.String(50), nullable=True)
     cost_type = db.Column(db.String(10), nullable=True)  # 'fixed' / 'variable' / 'occasional'
     system_role = db.Column(db.String(30), nullable=True)  # 'proprietor' / 'retained_earnings'
+    # 評価勘定 (引当金) の対象となる資産科目のコード。NULL なら通常科目。
+    # 1 つの資産科目に複数の評価勘定をぶら下げられる (この列は子側が持つ)。
+    parent_account_code = db.Column(db.String(10), nullable=True)
     is_system = db.Column(db.Boolean, nullable=False, default=False)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     deactivated_year = db.Column(db.Integer, nullable=True)

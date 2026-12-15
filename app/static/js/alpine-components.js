@@ -231,6 +231,7 @@ document.addEventListener('alpine:init', function() {
     return {
       expenseTypeId: config.expenseTypeId,
       revenueTypeId: config.revenueTypeId,
+      assetTypeId: config.assetTypeId,
       accountsByType: config.accountsByType,
       editingCode: null,
       editingTypeId: null,
@@ -238,6 +239,7 @@ document.addEventListener('alpine:init', function() {
       code: '',
       name: '',
       accountTypeId: String(config.defaultTypeId),
+      parentAccountCode: '',
       description: '',
       taxCategory: '',
       costType: '',
@@ -263,6 +265,16 @@ document.addEventListener('alpine:init', function() {
       get costLabel() {
         return parseInt(this.accountTypeId) === this.revenueTypeId ? '収入区分' : '費用区分';
       },
+      get showParentAccount() {
+        return parseInt(this.accountTypeId) === this.assetTypeId;
+      },
+      get parentCandidates() {
+        var list = this.accountsByType[this.assetTypeId] || [];
+        var self = this;
+        return list.filter(function(a) {
+          return a.code !== self.editingCode && !a.parent_account_code;
+        });
+      },
 
       getModal: function() {
         if (!this.modal) this.modal = new bootstrap.Modal(document.getElementById('accountModal'));
@@ -276,6 +288,7 @@ document.addEventListener('alpine:init', function() {
         this.code = '';
         this.name = '';
         this.accountTypeId = String(config.defaultTypeId);
+        this.parentAccountCode = '';
         this.description = '';
         this.taxCategory = '';
         this.costType = '';
@@ -307,6 +320,7 @@ document.addEventListener('alpine:init', function() {
               self.name = data.name;
               self.accountTypeId = String(data.account_type_id);
               self.typeDisabled = false;
+              self.parentAccountCode = data.parent_account_code || '';
               self.description = data.description;
               self.taxCategory = data.tax_category;
               self.costType = data.cost_type;
@@ -357,6 +371,7 @@ document.addEventListener('alpine:init', function() {
           code: this.code,
           name: this.name,
           account_type_id: parseInt(this.accountTypeId),
+          parent_account_code: this.showParentAccount ? this.parentAccountCode : '',
           description: this.description,
           tax_category: this.taxCategory,
           cost_type: this.costType,

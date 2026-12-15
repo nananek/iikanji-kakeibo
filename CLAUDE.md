@@ -72,7 +72,7 @@
 |--------|---------|-----------|
 | User | users | username, email, password_hash, user_type (personal/auditor) |
 | AccountType | account_types | name, code (asset/liability/equity/revenue/expense), normal_balance |
-| Account | accounts | PK(user_id, code), name, tax_category, cost_type, system_role, is_active, deactivated_year |
+| Account | accounts | PK(user_id, code), name, tax_category, cost_type, system_role, parent_account_code, is_active, deactivated_year |
 | JournalEntry | journal_entries | user_id, date, entry_number, description, source, batch_id, fiscal_period |
 | JournalEntryLine | journal_entry_lines | journal_entry_id, account_user_id, account_code, debit_amount, credit_amount |
 | FiscalClose | fiscal_closes | user_id, year, closed_period |
@@ -171,6 +171,12 @@
 - `capital`: 元入金 (3010)
 - `retained_earnings`: 繰越利益 (3020)
 - `proprietor`: 事業主 (3030) — 顧問Lv2での科目隠蔽用
+
+### 評価勘定 (引当金)
+資産科目に紐づく評価勘定 (引当金) は `Account.parent_account_code` で親の
+資産科目コードを指す (1 つの親に複数可)。評価勘定自身も資産科目。貸借対照表
+(`/reports/bs`) では親科目の行に実質残高 (本来の残高 + 評価勘定残高) を出し、
+その下に「本来の残高」と各評価勘定を入れ子で表示する。仕訳は手動入力。
 
 ### 年度制限
 - 前年以降: 常にオープン
