@@ -5,6 +5,18 @@ title: リリースノート
 
 # リリースノート
 
+## v4.7.3
+
+**パッチリリース** — 勘定科目コードの変更が外部キー制約で失敗する不具合を修正した。pytest 2151 件 + E2E 66 件が CI で pass。
+
+### 勘定科目コードの変更
+
+- 仕訳などで参照されている科目のコードを変更すると、FK 制約（non-deferrable）により更新が失敗していた問題を修正した（例: `11020` → `1020.nisa`）
+- コード変更時に `journal_entry_lines` / `tax_form_mappings` / `audit_grant_accounts` / `balance_caches` / `csv_column_profiles` / 評価勘定の `parent_account_code` をすべて付け替える
+- 新コードの科目行を INSERT → 参照側を UPDATE → 旧行を DELETE の順に処理する
+
+REST API (`/api/v1`)・MCP の仕様変更はなく、client-py の更新は不要。
+
 ## v4.7.2
 
 **パッチリリース** — 勘定科目コードの正規化（大文字を小文字化・頭の `0` を省略）を、科目の作成・更新以外のすべての入力経路にも適用した。pytest 2150 件 + E2E 66 件が CI で pass。
