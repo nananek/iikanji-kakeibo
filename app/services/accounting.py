@@ -69,7 +69,8 @@ def create_cashbook_entry(user_id, date, transaction_type, payment_account_code,
 
 
 def create_journal_entry(user_id, date, description, lines_data,
-                         source="journal", batch_id=None, fiscal_period=None):
+                         source="journal", batch_id=None, fiscal_period=None,
+                         client_key=None):
     """仕訳伝票を直接作成する
 
     Args:
@@ -92,6 +93,7 @@ def create_journal_entry(user_id, date, description, lines_data,
         source=source,
         batch_id=batch_id,
         fiscal_period=fiscal_period,
+        client_key=client_key,
     )
     db.session.add(entry)
     db.session.flush()

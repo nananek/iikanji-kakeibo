@@ -128,9 +128,20 @@ API キー発行時にスコープ（権限）を選択します。
 | エンドポイント | 制限 |
 |--------------|------|
 | `POST /api/v1/ai/analyze` | **30 リクエスト / 時間** |
+| `POST /api/v1/ai/analyze/stream` | **30 リクエスト / 時間** |
 | その他 | 制限なし |
 
 制限を超えると `429 Too Many Requests` が返ります。
+
+## 再送と Idempotency-Key
+
+書き込み系の一部のエンドポイント (`POST /ai/analyze`, `POST /ai/analyze/stream`,
+`POST /journals`) は `Idempotency-Key` ヘッダーに対応しています。同じユーザー・同じキーの
+再送は新しい下書きや仕訳を作らず、最初に作ったものを返します。通信断やタイムアウトで
+応答が届かなかったときは、同じキーでそのまま再送してください。
+
+- キーは 128 文字以内の英数字と `.` `_` `:` `-` で指定します
+- アプリは未送信アイテムの ID (解析) や下書き ID から決まる値 (仕訳起票) を使います
 
 ## エンドポイント一覧
 
@@ -148,6 +159,7 @@ API キー発行時にスコープ（権限）を選択します。
 | メソッド | パス | 説明 | スコープ |
 |---------|------|------|---------|
 | POST | `/api/v1/ai/analyze` | [画像解析](ai-drafts.html#画像解析) | `ai:analyze` |
+| POST | `/api/v1/ai/analyze/stream` | [画像解析 (ストリーム)](ai-drafts.html#画像解析-ストリーム--keep-alive) | `ai:analyze` |
 | GET | `/api/v1/ai/drafts` | [下書き一覧](ai-drafts.html#下書き一覧) | `ai:analyze` |
 | GET | `/api/v1/ai/drafts/:id` | [下書き詳細](ai-drafts.html#下書き詳細) | `ai:analyze` |
 | DELETE | `/api/v1/ai/drafts/:id` | [下書き削除](ai-drafts.html#下書き削除) | `ai:analyze` |

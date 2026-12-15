@@ -3,16 +3,25 @@
 import functools
 import hashlib
 import json
+import queue
+import re
+import threading
+import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from flask import Blueprint, jsonify, request, g
+from flask import (
+    Blueprint, jsonify, request, g, Response, stream_with_context,
+    copy_current_request_context,
+)
+from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db, limiter
 from app.models.api_key import APIKey
 from app.models.oauth import OAuthToken
 from app.models.ai_config import UserAIConfig
 from app.models.ai_draft import AIDraft
+from app.models.journal import JournalEntry
 from app.services import api_ops
 from app.services.api_ops import ApiError
 from app.services.image import serve_image
@@ -131,25 +140,60 @@ def api_key_required(scope=None, write=False):
     return decorator
 
 
+def _clean_idempotency_key(raw):
+    """Idempotency-Key ヘッダーを検証して返す。未指定なら None。
+
+    再送で同じキーを使われたときに、処理を二重に実行しないための鍵。
+    許可文字は ASGI/HTTP ヘッダーで扱いやすいものに絞る。
+    """
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not key:
+        return None
+    if len(key) > 128 or not re.fullmatch(r"[A-Za-z0-9._:-]+", key):
+        raise ApiError(
+            "Idempotency-Key は 128 文字以内の英数字と . _ : - で指定してください。"
+        )
+    return key
+
+
 # --- 仕訳起票 ---
 
 
 @bp.route("/journals", methods=["POST"])
 @api_key_required(scope="journals:create", write=True)
 def create_journal():
-    """仕訳起票 API"""
+    """仕訳起票 API
+
+    ``Idempotency-Key`` ヘッダーを付けると、同じキーの再送は新しい仕訳を
+    作らず最初に作成した仕訳を返す (通信断後の再送で二重登録しない)。
+    """
     data = request.get_json(silent=True)
     user_id = g.api_user_id
-
     try:
-        entry = api_ops.create_journal(user_id, data)
+        client_key = _clean_idempotency_key(
+            request.headers.get("Idempotency-Key")
+        )
     except ApiError as e:
-        from flask import current_app
-        current_app.logger.exception("create_journal failed (API)")
         return jsonify({"error": e.message}), e.status
 
-    # draft_id が指定されていれば下書きを削除する
-    draft_id = data.get("draft_id")
+    if client_key:
+        existing = JournalEntry.query.filter_by(
+            user_id=user_id, client_key=client_key
+        ).first()
+        if existing:
+            return jsonify({
+                "ok": True,
+                "id": existing.id,
+                "entry_number": existing.entry_number,
+                "duplicate": True,
+            }), 201
+
+    # draft_id は仕訳を作る前に検証する。既に確定済みの下書きを指す再送で
+    # 仕訳だけ増えて 400 になる (二重登録) のを防ぐ。
+    draft = None
+    draft_id = data.get("draft_id") if isinstance(data, dict) else None
     if draft_id:
         try:
             draft_id = int(draft_id)
@@ -162,6 +206,29 @@ def create_journal():
             return jsonify({
                 "error": f"下書き(id={draft_id})が見つからないか、既に削除済みです。"
             }), 400
+
+    try:
+        entry = api_ops.create_journal(user_id, data, client_key=client_key)
+    except IntegrityError:
+        db.session.rollback()
+        if client_key:
+            existing = JournalEntry.query.filter_by(
+                user_id=user_id, client_key=client_key
+            ).first()
+            if existing:
+                return jsonify({
+                    "ok": True,
+                    "id": existing.id,
+                    "entry_number": existing.entry_number,
+                    "duplicate": True,
+                }), 201
+        return jsonify({"error": "仕訳の登録に失敗しました。再試行してください。"}), 409
+    except ApiError as e:
+        from flask import current_app
+        current_app.logger.exception("create_journal failed (API)")
+        return jsonify({"error": e.message}), e.status
+
+    if draft is not None:
         _mark_draft_done(draft, entry.entry_number)
         create_voucher_from_draft(draft, entry.id)
         db.session.commit()
@@ -223,52 +290,56 @@ def delete_journal(entry_id):
 
 _MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10 MB
 _ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+_PROCESSING_STATUS = "processing"
+# processing のまま残った行を再試行に譲るまでの秒数。Gunicorn の worker
+# timeout (120 秒) より長く取り、生きている解析を横取りしない。
+_PROCESSING_STALE_SECONDS = 150
+_PROCESSING_POLL_SECONDS = 0.5
+# SSE の待ち時間が長いとき、プロキシや回線に切られないようコメントを流す間隔。
+_SSE_HEARTBEAT_SECONDS = 10
 
 
-@bp.route("/ai/analyze", methods=["POST"])
-@limiter.limit("30/hour")
-@api_key_required(scope="ai:analyze", write=True)
-def ai_analyze():
-    """画像を AI 解析して下書きを作成する。
+def _sse_event(payload):
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-    multipart/form-data:
-      image: 画像ファイル (必須)
-      comment: メモ (任意, 最大500文字)
-      notify: "1" でWebhook通知を送信 (任意)
-    """
-    image_file = request.files.get("image")
-    if not image_file or not image_file.filename:
-        return jsonify({"error": "image は必須です。"}), 400
 
+def _suggestions_from_draft(draft):
+    if not draft.suggestions_json:
+        return []
     try:
-        draft, suggestions_data = _perform_analyze(
-            g.api_user_id,
-            image_file.read(),
-            image_file.content_type,
-            request.form.get("comment") or "",
-            notify=request.form.get("notify") == "1",
+        return json.loads(draft.suggestions_json)
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def _is_stale_processing(draft):
+    created = draft.created_at
+    if created is None:
+        return True
+    now = datetime.now(timezone.utc)
+    if created.tzinfo is None:
+        now = now.replace(tzinfo=None)
+    return (now - created).total_seconds() > _PROCESSING_STALE_SECONDS
+
+
+def _discard_processing_draft(draft_id):
+    """解析に失敗した processing 行を消す (同じキーで再試行できるように)。"""
+    try:
+        db.session.rollback()
+        draft = db.session.get(AIDraft, draft_id)
+        if draft is not None and draft.status == _PROCESSING_STATUS:
+            db.session.delete(draft)
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        from flask import current_app
+        current_app.logger.exception(
+            "discard processing draft failed (draft=%s)", draft_id
         )
-    except ApiError as e:
-        return jsonify({"error": e.message}), e.status
-
-    return jsonify({
-        "ok": True,
-        "draft_id": draft.id,
-        "suggestions": suggestions_data,
-    }), 201
 
 
-def _perform_analyze(user_id, image_bytes, mime_type, comment, notify=False):
-    """request 非依存の AI 解析コア (REST / MCP 共用)。
-
-    Raises:
-        ApiError: 設定不足・形式不正・容量超過など。
-
-    Returns:
-        (AIDraft, suggestions_data)
-    """
-    from app.services.ai_receipt import analyze_and_suggest
-
+def _validate_analyze_input(user_id, image_bytes, mime_type):
+    """解析前の共通検証。Returns (owner, size, file_hash)。"""
     config = UserAIConfig.query.filter_by(user_id=user_id).first()
     if not config:
         raise ApiError("AI API設定が未登録です。")
@@ -293,38 +364,271 @@ def _perform_analyze(user_id, image_bytes, mime_type, comment, notify=False):
     except QuotaExceededError as exc:
         # CodeQL py/stack-trace-exposure 対策で `exc.user_message` 経由 (PR #92)
         raise ApiError(exc.user_message, 413)
+    return owner, size, hashlib.sha256(image_bytes).hexdigest()
 
-    file_hash = hashlib.sha256(image_bytes).hexdigest()
-    comment = (comment or "").strip()[:500]
+
+@bp.route("/ai/analyze", methods=["POST"])
+@limiter.limit("30/hour")
+@api_key_required(scope="ai:analyze", write=True)
+def ai_analyze():
+    """画像を AI 解析して下書きを作成する。
+
+    multipart/form-data:
+      image: 画像ファイル (必須)
+      comment: メモ (任意, 最大500文字)
+      notify: "1" でWebhook通知を送信 (任意)
+    headers:
+      Idempotency-Key: 再送で同じ下書きを返すためのキー (任意)
+    """
+    image_file = request.files.get("image")
+    if not image_file or not image_file.filename:
+        return jsonify({"error": "image は必須です。"}), 400
 
     try:
+        client_key = _clean_idempotency_key(
+            request.headers.get("Idempotency-Key")
+        )
+        draft, suggestions_data = _perform_analyze(
+            g.api_user_id,
+            image_file.read(),
+            image_file.content_type,
+            request.form.get("comment") or "",
+            notify=request.form.get("notify") == "1",
+            client_key=client_key,
+        )
+    except ApiError as e:
+        return jsonify({"error": e.message}), e.status
+
+    return jsonify({
+        "ok": True,
+        "draft_id": draft.id,
+        "suggestions": suggestions_data,
+    }), 201
+
+
+@bp.route("/ai/analyze/stream", methods=["POST"])
+@limiter.limit("30/hour")
+@api_key_required(scope="ai:analyze", write=True)
+def ai_analyze_stream():
+    """画像アップロードから下書き作成まで 1 本の接続で行う SSE API。
+
+    ワンショットの ``/ai/analyze`` と違い、AI 解析の間も接続を保ち、
+    進捗イベントと keep-alive コメントを流し続ける (リクエストを
+    打ち直さないので多重送信が起きにくい)。``Idempotency-Key`` を付けると、
+    再送はサーバー側で同じ下書きに畳まれる。
+
+    multipart/form-data:
+      image: 画像ファイル (必須)
+      comment: メモ (任意, 最大500文字)
+      notify: "1" でWebhook通知を送信 (任意)
+    headers:
+      Idempotency-Key: 再送で同じ下書きを返すためのキー (任意)
+
+    Response: text/event-stream (SSE)。各行は ``data: <JSON>``。
+      {"stage": "accepted"}
+      {"stage": "<reading|thinking|search|ledger|history|composing|retry>",
+       "detail": "..."}
+      {"stage": "done", "ok": true, "draft_id": N, "suggestions": [...]}
+      {"stage": "error", "detail": "...", "status": N}
+    待ち時間中は ``: keep-alive`` コメントを 10 秒おきに流す。
+    """
+    image_file = request.files.get("image")
+    if not image_file or not image_file.filename:
+        return jsonify({"error": "image は必須です。"}), 400
+
+    try:
+        client_key = _clean_idempotency_key(
+            request.headers.get("Idempotency-Key")
+        )
+    except ApiError as e:
+        return jsonify({"error": e.message}), e.status
+
+    user_id = g.api_user_id
+    image_bytes = image_file.read()
+    mime_type = image_file.content_type
+    comment = (request.form.get("comment") or "")[:500]
+    notify = request.form.get("notify") == "1"
+
+    # 入力の検証はストリームを開く前に済ませる (通常の JSON エラーで返す)。
+    try:
+        _validate_analyze_input(user_id, image_bytes, mime_type)
+    except ApiError as e:
+        return jsonify({"error": e.message}), e.status
+
+    events = queue.Queue()
+    done = object()
+
+    @copy_current_request_context
+    def worker():
+        try:
+            draft, suggestions_data = _perform_analyze(
+                user_id, image_bytes, mime_type, comment,
+                notify=notify, client_key=client_key,
+                progress_cb=lambda stage, detail: events.put(
+                    {"stage": stage, "detail": detail}
+                ),
+            )
+            events.put({
+                "stage": "done",
+                "ok": True,
+                "draft_id": draft.id,
+                "suggestions": suggestions_data,
+            })
+        except ApiError as exc:
+            db.session.rollback()
+            events.put({
+                "stage": "error", "detail": exc.message, "status": exc.status,
+            })
+        except Exception:
+            db.session.rollback()
+            from flask import current_app
+            current_app.logger.exception("api stream analyze failed")
+            events.put({
+                "stage": "error",
+                "detail": "解析中にエラーが発生しました。もう一度お試しください。",
+                "status": 500,
+            })
+        finally:
+            events.put(done)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    @stream_with_context
+    def stream():
+        yield _sse_event({"stage": "accepted"})
+        while True:
+            try:
+                event = events.get(timeout=_SSE_HEARTBEAT_SECONDS)
+            except queue.Empty:
+                yield ": keep-alive\n\n"
+                continue
+            if event is done:
+                break
+            yield _sse_event(event)
+
+    response = Response(stream(), mimetype="text/event-stream")
+    response.headers["Cache-Control"] = "no-cache"
+    response.headers["X-Accel-Buffering"] = "no"
+    return response
+
+
+def _perform_analyze(user_id, image_bytes, mime_type, comment, notify=False,
+                     client_key=None, progress_cb=None):
+    """request 非依存の AI 解析コア (REST / MCP 共用)。
+
+    ``client_key`` を指定すると (user_id, client_key) で下書きを 1 つに固定する。
+    同じキーの再送は解析をやり直さず既存の下書きを返し、並行リクエストが
+    解析中のときは結果が出るまで待つ。
+
+    Raises:
+        ApiError: 設定不足・形式不正・容量超過など。
+
+    Returns:
+        (AIDraft, suggestions_data)
+    """
+    from app.services.ai_receipt import analyze_and_suggest
+
+    owner, size, file_hash = _validate_analyze_input(
+        user_id, image_bytes, mime_type
+    )
+    comment = (comment or "").strip()[:500]
+
+    reserved = None
+    if client_key:
+        while True:
+            db.session.expire_all()
+            existing = AIDraft.query.filter_by(
+                user_id=user_id, client_key=client_key
+            ).first()
+            if existing is None:
+                draft = AIDraft(
+                    user_id=user_id,
+                    image_key="",
+                    image_mime=mime_type,
+                    file_hash=None,
+                    file_size=None,
+                    comment=comment or None,
+                    suggestions_json=None,
+                    status=_PROCESSING_STATUS,
+                    client_key=client_key,
+                )
+                db.session.add(draft)
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    continue  # 並行リクエストが先に確保した
+                reserved = draft
+                break
+            if existing.status in ("analyzed", "done"):
+                return existing, _suggestions_from_draft(existing)
+            if existing.status == _PROCESSING_STATUS:
+                if _is_stale_processing(existing):
+                    db.session.delete(existing)
+                    db.session.commit()
+                    continue
+                time.sleep(_PROCESSING_POLL_SECONDS)
+                continue
+            # 想定外の状態 (temp 等)。古ければ捨てて取り直す。
+            if _is_stale_processing(existing):
+                db.session.delete(existing)
+                db.session.commit()
+                continue
+            time.sleep(_PROCESSING_POLL_SECONDS)
+
+    try:
+        kwargs = {"comment": comment or None}
+        if progress_cb is not None:
+            kwargs["progress_cb"] = progress_cb
         suggestions = analyze_and_suggest(
-            user_id, image_bytes, mime_type, comment=comment or None,
+            user_id, image_bytes, mime_type, **kwargs,
         )
     except (ValueError, RuntimeError) as e:
+        if reserved is not None:
+            _discard_processing_draft(reserved.id)
         from flask import current_app
         current_app.logger.exception("analyze_and_suggest failed (API)")
         raise ApiError(safe_user_error(e))
+    except Exception:
+        if reserved is not None:
+            _discard_processing_draft(reserved.id)
+        raise
 
     suggestions_data = [asdict(s) for s in suggestions]
     suggestions_json = json.dumps(suggestions_data, ensure_ascii=False)
 
-    draft = AIDraft(
-        user_id=user_id,
-        image_key="",
-        image_mime=mime_type,
-        file_hash=file_hash,
-        file_size=size,
-        comment=comment or None,
-        suggestions_json=suggestions_json,
-        status="analyzed",
-    )
-    db.session.add(draft)
-    db.session.flush()
-    key = make_storage_key(draft.user_id, draft.id, mime_type)
-    store_image_with_thumbnail(key, image_bytes, mime_type)
-    draft.image_key = key
-    db.session.commit()
+    try:
+        if reserved is not None:
+            draft = reserved
+            draft.suggestions_json = suggestions_json
+            draft.file_hash = file_hash
+            draft.file_size = size
+            key = make_storage_key(draft.user_id, draft.id, mime_type)
+            store_image_with_thumbnail(key, image_bytes, mime_type)
+            draft.image_key = key
+            draft.status = "analyzed"
+            db.session.commit()
+        else:
+            draft = AIDraft(
+                user_id=user_id,
+                image_key="",
+                image_mime=mime_type,
+                file_hash=file_hash,
+                file_size=size,
+                comment=comment or None,
+                suggestions_json=suggestions_json,
+                status="analyzed",
+            )
+            db.session.add(draft)
+            db.session.flush()
+            key = make_storage_key(draft.user_id, draft.id, mime_type)
+            store_image_with_thumbnail(key, image_bytes, mime_type)
+            draft.image_key = key
+            db.session.commit()
+    except Exception:
+        if reserved is not None:
+            _discard_processing_draft(reserved.id)
+        raise
 
     # 容量加算 + TOCTOU 楽観的再検証 (create_voucher_from_upload と同じパターン)。
     # Draft は既に commit 済のため、record_upload の例外で 500 を返すと
@@ -409,7 +713,7 @@ def ai_draft_detail(draft_id):
 def ai_draft_image(draft_id):
     """下書き画像 API (?size=thumb でサムネイル)"""
     draft = AIDraft.query.filter_by(id=draft_id, user_id=g.api_user_id).first()
-    if not draft or draft.status == "temp":
+    if not draft or draft.status in ("temp", _PROCESSING_STATUS):
         return jsonify({"error": "下書きが見つかりません。"}), 404
     try:
         return serve_image(draft.image_key, draft.image_mime, draft.file_hash)
@@ -431,7 +735,7 @@ def ai_draft_delete(draft_id):
 def _perform_delete_draft(user_id, draft_id):
     """request 非依存の下書き削除コア (REST / MCP 共用)。"""
     draft = AIDraft.query.filter_by(id=draft_id, user_id=user_id).first()
-    if not draft or draft.status == "temp":
+    if not draft or draft.status in ("temp", _PROCESSING_STATUS):
         raise ApiError("下書きが見つかりません。", 404)
 
     image_key = draft.image_key

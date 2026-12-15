@@ -31,6 +31,12 @@ title: AI 証憑仕訳 API
 | `comment` | string | No | メモ（最大 500 文字）。「会社の懇親会」等のヒントで解析精度が向上 |
 | `notify` | string | No | `"1"` を指定すると設定済みの Webhook に通知を送信 |
 
+**ヘッダー:**
+
+| ヘッダー | 必須 | 説明 |
+|-----------|:---:|------|
+| `Idempotency-Key` | No | 再送用のキー（128 文字以内の英数字と `.` `_` `:` `-`）。同じキーの再送は解析をやり直さず、最初に作成した下書きを返す（多重送信対策） |
+
 ### レスポンス
 
 **201 Created**
@@ -117,6 +123,58 @@ POST /api/v1/journals
 ```
 
 `draft_id` を指定すると、仕訳起票と同時に下書きの status が `"done"` に変わります。
+
+---
+
+## 画像解析 (ストリーム / keep-alive)
+
+<div class="endpoint">
+  <span class="method method-post">POST</span>
+  <span class="path">/api/v1/ai/analyze/stream</span>
+  <div class="scope">スコープ: <code>ai:analyze</code> &#x7c; レート制限: <strong>30 リクエスト / 時間</strong></div>
+</div>
+
+画像のアップロードから AI 解析・下書き作成までを **1 本の HTTP 接続 (SSE)** で行います。
+ワンショットの `/api/v1/ai/analyze` と違い、AI 解析中も接続を保って進捗イベントと
+keep-alive コメントを流し続けるため、長時間の解析でクライアントの読み取りタイムアウトや
+再送による多重送信が起きにくくなります。Android アプリはこちらを使います。
+
+### リクエスト
+
+`multipart/form-data` のフィールドは [画像解析](#画像解析) と同じ (`image` / `comment` / `notify`)。
+`Idempotency-Key` ヘッダーを付けると、同じキーの再送（通信断後の打ち直しを含む）は
+解析をやり直さず同じ下書きを返します。並行リクエストが同じキーで解析中のときは、
+その結果が出るまで待ってから返します。
+
+入力エラー（画像なし・容量超過・非対応形式・AI 設定なし・不正なキー）は、
+ストリームを開く前に通常の JSON エラー (`{"error": "..."}`) と HTTP ステータスで返ります。
+
+### レスポンス
+
+**200 OK** — `Content-Type: text/event-stream`
+
+各行は `data: <JSON>` です。待ち時間が長いときは 10 秒おきに `: keep-alive` コメントを流します
+(クライアントは無視してください)。
+
+```
+data: {"stage": "accepted"}
+
+data: {"stage": "thinking", "detail": "..."}
+
+data: {"stage": "reading", "detail": "..."}
+
+data: {"stage": "done", "ok": true, "draft_id": 10, "suggestions": [...]}
+```
+
+| `stage` | 説明 |
+|---------|------|
+| `accepted` | 画像を受け付けた |
+| `reading` / `thinking` / `search` / `ledger` / `history` / `composing` / `retry` | AI 解析の進捗（`detail` に説明） |
+| `done` | 下書きを作成した。`draft_id` と `suggestions` を含む（構造は [画像解析](#画像解析) と同じ） |
+| `error` | 解析に失敗した。`detail` と `status`（HTTP ステータス相当）を含む。例: 400 / 500 |
+
+`done` が届く前に接続が切れた場合は、同じ `Idempotency-Key` で再送してください。
+サーバー側の下書きが既に作られていれば、解析をやり直さずその下書きが返ります。
 
 ---
 

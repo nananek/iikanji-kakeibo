@@ -15,6 +15,9 @@ class JournalEntry(db.Model):
     description = db.Column(db.String(255), nullable=False, default="")
     source = db.Column(db.String(20), nullable=False, default="journal")
     batch_id = db.Column(db.String(36), nullable=True, index=True)
+    # クライアントが指定する再送用のキー (Idempotency-Key)。同じキーの再送は
+    # 新しい仕訳を作らず既存の仕訳を返す (多重送信対策)。
+    client_key = db.Column(db.String(128), nullable=True)
     fiscal_period = db.Column(db.Integer, nullable=True)  # 0=期首振戻, 1-12=通常月, 13-15=決算月1-3, 16=損益振替
     created_at = db.Column(
         db.DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
@@ -36,6 +39,10 @@ class JournalEntry(db.Model):
     __table_args__ = (
         db.UniqueConstraint(
             "user_id", "entry_number", name="uq_user_entry_number"
+        ),
+        db.Index(
+            "uq_journal_entries_user_client_key",
+            "user_id", "client_key", unique=True,
         ),
     )
 

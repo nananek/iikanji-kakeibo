@@ -5,6 +5,24 @@ title: リリースノート
 
 # リリースノート
 
+## v4.6.0
+
+**マイナーリリース** — AI 証憑解析をアップロードから下書き作成まで 1 本の接続で行う SSE API を追加し、再送で下書き・仕訳が二重に作られないよう `Idempotency-Key` に対応した。Android アプリ「AI証憑仕訳 for いいかんじ™家計簿」1.5.0 がこれを使う。既存クライアントのリクエスト/レスポンスは変わりません。pytest 2109 件 + E2E 66 件が CI で pass。
+
+### AI 証憑解析のストリーム API (多重送信対策)
+
+- `POST /api/v1/ai/analyze/stream` を追加 (`ai:analyze` / 30 リクエスト・時間)。画像アップロードから AI 解析・下書き作成までを 1 本の HTTP 接続 (SSE) で行い、`accepted` → 進捗 (`reading` / `thinking` など) → `done` (`draft_id` / `suggestions`) を流す。待ち時間中は 10 秒おきに `: keep-alive` コメントを流すため、長い解析でもクライアントが読み取りタイムアウトで打ち直さない
+- `POST /api/v1/ai/analyze`・`POST /api/v1/ai/analyze/stream`・`POST /api/v1/journals` で `Idempotency-Key` ヘッダーに対応。同じユーザー・同じキーの再送は、新しい下書き・仕訳を作らず最初の結果を返す (並行リクエストが解析中のときは結果を待つ。解析に失敗したキーは解放され再試行できる)
+- 仕訳起票の `draft_id` 検証を仕訳作成前に行うようにし、既に確定済みの下書きを指す再送で仕訳だけ増える (二重登録) 問題を修正。`Idempotency-Key` があれば既存の仕訳を返す
+- マイグレーション `053_client_request_idempotency` — `ai_drafts.client_key` / `journal_entries.client_key` を追加 (ユーザー単位で一意、NULL 許容)。既存行は NULL のままで挙動不変
+- ドキュメント: `docs/api/ai-drafts.md` (ストリーム解析)・`docs/api/journals.md` (`Idempotency-Key`)・`docs/api/index.md` を更新
+
+### Android アプリ
+
+- 配布: <https://nananek.github.io/iikanji-kakeibo-ai-for-android/> (F-Droid リポジトリ)
+- バージョン 1.5.0 (`versionCode` 7)。解析を `POST /api/v1/ai/analyze/stream` に切り替え、SSE を読みながら keep-alive で 1 接続のまま下書きまで受け取る。再送には未送信アイテム ID (解析) / 下書き ID (仕訳登録) の `Idempotency-Key` を付ける
+- サーバー v4.6.0 以降が必要 (旧版サーバーとの互換性は切り捨て)。既存の client-py の動作は変わらない
+
 ## v4.5.0
 
 **マイナーリリース** — Android アプリ「AI証憑仕訳 for いいかんじ™家計簿」が使う REST API を追加し、OAuth の戻り先でネイティブアプリの private-use scheme を許可した。既存の Web / REST API の挙動は変わりません。pytest 2096 件 + E2E 66 件が CI で pass。

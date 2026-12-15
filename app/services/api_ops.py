@@ -147,8 +147,13 @@ def get_journal(user_id, entry_id):
     return {"ok": True, "journal": entry_to_dict(entry)}
 
 
-def create_journal(user_id, data: dict) -> JournalEntry:
-    """仕訳を起票して JournalEntry を返す。draft_id の処理は呼び出し側。"""
+def create_journal(user_id, data: dict, *, client_key=None) -> JournalEntry:
+    """仕訳を起票して JournalEntry を返す。draft_id の処理は呼び出し側。
+
+    ``client_key`` はクライアントの再送用キー (Idempotency-Key)。
+    同じ (user_id, client_key) の再送は一意制約で弾かれ、呼び出し側が
+    既存の仕訳を返す。
+    """
     if not data:
         raise ApiError("JSON ボディが必要です。")
 
@@ -200,6 +205,7 @@ def create_journal(user_id, data: dict) -> JournalEntry:
             description=description,
             lines_data=lines_data,
             source=source,
+            client_key=client_key,
         )
     except ValueError as e:
         raise ApiError(safe_user_error(e))
@@ -380,7 +386,7 @@ def list_ai_drafts(user_id, *, status="analyzed", page=1, per_page=50):
 
 def get_ai_draft(user_id, draft_id):
     draft = AIDraft.query.filter_by(id=draft_id, user_id=user_id).first()
-    if not draft or draft.status == "temp":
+    if not draft or draft.status in ("temp", "processing"):
         raise ApiError("下書きが見つかりません。", 404)
     return {"ok": True, "draft": draft_to_dict(draft, include_suggestions=True)}
 

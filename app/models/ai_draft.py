@@ -22,7 +22,10 @@ class AIDraft(db.Model):
     suggestions_json = db.Column(db.Text, nullable=True)
     status = db.Column(
         db.String(20), nullable=False, default="analyzed"
-    )  # analyzed / done
+    )  # processing / analyzed / done / temp
+    # クライアントが指定する再送用のキー (Idempotency-Key)。同じキーの間は
+    # 解析をやり直さず同じ下書きを返す (多重送信対策)。
+    client_key = db.Column(db.String(128), nullable=True)
     discord_webhook_url = db.Column(db.String(500), nullable=True)
     discord_message_id = db.Column(db.String(30), nullable=True)
     created_at = db.Column(
@@ -33,6 +36,12 @@ class AIDraft(db.Model):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        db.Index(
+            "uq_ai_drafts_user_client_key", "user_id", "client_key", unique=True
+        ),
     )
 
     user = db.relationship("User", backref=db.backref("ai_drafts", lazy="dynamic"))
