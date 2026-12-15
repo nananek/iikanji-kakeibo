@@ -192,6 +192,90 @@ class TestFormPaths:
         assert codes == {"1010", "5010"}
 
 
+class TestAccountCodeRenameCascade:
+    def test_rename_updates_all_references(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        from app.models.audit import AuditGrant, AuditGrantAccount
+        from app.models.balance_cache import BalanceCache
+        from app.models.csv_column_profile import CsvColumnProfile
+        from app.models.tax_form import TaxFormField, TaxFormMapping
+        from app.models.user import User
+        from tests.conftest import make_journal
+
+        acct = Account(
+            user_id=user.id, account_type_id=account_types["asset"].id,
+            code="11020", name="つみたてNISA", is_active=True, is_system=False,
+        )
+        child = Account(
+            user_id=user.id, account_type_id=account_types["asset"].id,
+            code="11030", name="子", is_active=True, is_system=False,
+            parent_account_code="11020",
+        )
+        auditor = User(
+            username="auditor2", email="auditor2@example.com", user_type="auditor",
+        )
+        auditor.set_password("password123")
+        field = TaxFormField(
+            form_type="general", page=4, section="bs_assets", row_code="1",
+            name="資産の部", account_type_code="asset",
+        )
+        db.session.add_all([acct, child, auditor, field])
+        db.session.commit()
+
+        make_journal(db, user.id, "11020", "1010", 1000)
+        db.session.add(TaxFormMapping(
+            user_id=user.id, account_code="11020", field_id=field.id,
+        ))
+        grant = AuditGrant(
+            owner_user_id=user.id, auditor_user_id=auditor.id, permission_level=2,
+        )
+        db.session.add(grant)
+        db.session.flush()
+        db.session.add(AuditGrantAccount(
+            audit_grant_id=grant.id, account_user_id=user.id,
+            account_code="11020",
+        ))
+        db.session.add(BalanceCache(
+            user_id=user.id, account_code="11020", year=2026, period=1,
+            cumulative_debit=0, cumulative_credit=0,
+        ))
+        db.session.add(CsvColumnProfile(
+            user_id=user.id, account_code="11020", date_col=0, desc_col=1,
+        ))
+        db.session.commit()
+
+        resp = logged_in_client.post(
+            "/accounts/api/11020",
+            data=json.dumps({
+                "name": "つみたてNISA", "code": "1020.nisa", "is_active": True,
+                "account_type_id": account_types["asset"].id,
+            }),
+            content_type="application/json",
+        )
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+
+        db.session.expire_all()
+        assert Account.query.filter_by(user_id=user.id, code="11020").first() is None
+        assert Account.query.filter_by(user_id=user.id, code="1020.nisa").first() is not None
+        assert Account.query.filter_by(user_id=user.id, code="11030").first().parent_account_code == "1020.nisa"
+        assert JournalEntryLine.query.filter_by(
+            account_user_id=user.id, account_code="1020.nisa"
+        ).count() == 1
+        assert TaxFormMapping.query.filter_by(
+            user_id=user.id, account_code="1020.nisa"
+        ).count() == 1
+        assert AuditGrantAccount.query.filter_by(
+            account_user_id=user.id, account_code="1020.nisa"
+        ).count() == 1
+        assert BalanceCache.query.filter_by(
+            user_id=user.id, account_code="1020.nisa"
+        ).count() == 1
+        assert CsvColumnProfile.query.filter_by(
+            user_id=user.id, account_code="1020.nisa"
+        ).count() == 1
+
+
 class TestLedgerPath:
     def test_ledger_query_normalizes_account_code(self, db, logged_in_client, user, accounts):
         resp = logged_in_client.get("/reports/ledger?account_code=01010")

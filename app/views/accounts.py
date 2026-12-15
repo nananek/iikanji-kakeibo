@@ -9,7 +9,11 @@ from sqlalchemy import func
 
 from app.extensions import db
 from app.models.account import Account, AccountType
+from app.models.audit import AuditGrantAccount
+from app.models.balance_cache import BalanceCache
+from app.models.csv_column_profile import CsvColumnProfile
 from app.models.journal import JournalEntryLine
+from app.models.tax_form import TaxFormMapping
 from app.services.account_codes import (
     ACCOUNT_CODE_RE as _ACCOUNT_CODE_RE,
     normalize_account_code as _normalize_account_code,
@@ -391,11 +395,49 @@ def api_update(account_code):
         if account_type is not None and data.get("account_type_id"):
             account.account_type_id = type_id
         if code != old_code:
+            # 科目コードを参照している全テーブルを付け替える。
+            # 既存の主キーを UPDATE すると FK 制約 (deferrable でない) に
+            # 引っかかるため、新しいコードの科目行を先に INSERT し、
+            # 参照側を移してから旧行を DELETE する。
+            new_account = Account(
+                user_id=user_id,
+                code=code,
+                account_type_id=account.account_type_id,
+                name=account.name,
+                description=account.description,
+                tax_category=account.tax_category,
+                cost_type=account.cost_type,
+                system_role=account.system_role,
+                parent_account_code=account.parent_account_code,
+                is_system=account.is_system,
+                is_active=account.is_active,
+                deactivated_year=account.deactivated_year,
+                display_order=account.display_order,
+            )
+            db.session.add(new_account)
+            db.session.flush()
+
+            JournalEntryLine.query.filter_by(
+                account_user_id=user_id, account_code=old_code
+            ).update({"account_code": code}, synchronize_session=False)
+            TaxFormMapping.query.filter_by(
+                user_id=user_id, account_code=old_code
+            ).update({"account_code": code}, synchronize_session=False)
+            AuditGrantAccount.query.filter_by(
+                account_user_id=user_id, account_code=old_code
+            ).update({"account_code": code}, synchronize_session=False)
+            BalanceCache.query.filter_by(
+                user_id=user_id, account_code=old_code
+            ).update({"account_code": code}, synchronize_session=False)
+            CsvColumnProfile.query.filter_by(
+                user_id=user_id, account_code=old_code
+            ).update({"account_code": code}, synchronize_session=False)
             # この科目を対象にしている評価勘定のリンクも追従させる。
             Account.query.filter_by(
                 user_id=user_id, parent_account_code=old_code
-            ).update({"parent_account_code": code})
-            account.code = code
+            ).update({"parent_account_code": code}, synchronize_session=False)
+            db.session.delete(account)
+            db.session.flush()
 
     db.session.commit()
 
