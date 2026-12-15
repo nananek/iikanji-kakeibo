@@ -10,6 +10,10 @@ from sqlalchemy import func
 from app.extensions import db
 from app.models.account import Account, AccountType
 from app.models.journal import JournalEntryLine
+from app.services.account_codes import (
+    ACCOUNT_CODE_RE as _ACCOUNT_CODE_RE,
+    normalize_account_code as _normalize_account_code,
+)
 from app.services.accounting import create_transfer_entry
 from app.services.audit import get_effective_user_id, get_allowed_account_codes
 
@@ -27,22 +31,6 @@ def _get_account_balance(account):
     if account.account_type.normal_balance == "debit":
         return d - c
     return c - d
-
-
-def _normalize_account_code(raw) -> str:
-    """科目コードを正規化する。
-
-     - 前後の空白を除き、大文字は小文字にする
-     - 頭の 0 は省略する (すべて 0 のときは "0")
-    """
-    code = (raw or "").strip().lower()
-    if not code:
-        return ""
-    stripped = code.lstrip("0")
-    return stripped if stripped else "0"
-
-
-_ACCOUNT_CODE_RE = re.compile(r"^[0-9a-z.-]+$")
 
 
 def _validate_valuation_parent(user_id, parent_code, type_code, own_code=None):
@@ -165,6 +153,7 @@ def index():
 @login_required
 def api_get(account_code):
     """編集・コピー用: アカウントデータをJSONで返す"""
+    account_code = _normalize_account_code(account_code)
     account = Account.query.filter_by(
         user_id=get_effective_user_id(), code=account_code
     ).first_or_404()
@@ -196,6 +185,7 @@ def api_get(account_code):
 @login_required
 def api_balance(account_code):
     """科目の残高を返す"""
+    account_code = _normalize_account_code(account_code)
     account = Account.query.filter_by(
         user_id=get_effective_user_id(), code=account_code
     ).first_or_404()
@@ -237,7 +227,7 @@ def api_create():
     if account_type is None:
         return jsonify({"error": "科目区分が不正です。"}), 400
 
-    parent_code = (data.get("parent_account_code") or "").strip()
+    parent_code = _normalize_account_code(data.get("parent_account_code"))
     try:
         parent = _validate_valuation_parent(
             get_effective_user_id(), parent_code, account_type.code
@@ -268,6 +258,7 @@ def api_create():
 @login_required
 def api_update(account_code):
     """更新API"""
+    account_code = _normalize_account_code(account_code)
     account = Account.query.filter_by(
         user_id=get_effective_user_id(), code=account_code
     ).first_or_404()
@@ -306,7 +297,7 @@ def api_update(account_code):
         }), 400
 
     if "parent_account_code" in data:
-        new_parent_code = (data.get("parent_account_code") or "").strip()
+        new_parent_code = _normalize_account_code(data.get("parent_account_code"))
     else:
         new_parent_code = account.parent_account_code or ""
     if new_parent_code:
@@ -332,7 +323,9 @@ def api_update(account_code):
     if account.is_active and not new_is_active:
         balance = _get_account_balance(account)
         if balance != 0:
-            transfer_to_code = data.get("transfer_to_account_code")
+            transfer_to_code = _normalize_account_code(
+                data.get("transfer_to_account_code")
+            )
             if not transfer_to_code:
                 return jsonify({"error": "残高がある科目を無効化するには振替先を指定してください。",
                                 "needs_transfer": True, "balance": balance}), 400

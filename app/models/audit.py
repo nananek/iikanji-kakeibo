@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 
+from sqlalchemy.orm import validates
+
 from app.extensions import db
+from app.services.account_codes import normalize_account_code
 
 
 class AuditGrant(db.Model):
@@ -68,3 +71,7 @@ class AuditGrantAccount(db.Model):
             "audit_grant_id", "account_code", name="uq_audit_grant_account"
         ),
     )
+
+    @validates("account_code")
+    def _normalize_account_code(self, key, value):
+        return normalize_account_code(value)

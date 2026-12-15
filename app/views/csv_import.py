@@ -10,6 +10,7 @@ from app.models.account import Account, AccountType
 from app.models.ai_config import UserAIConfig
 from app.models.journal import JournalEntry
 from app.services.audit import get_effective_user_id
+from app.services.account_codes import normalize_account_code
 from app.services.csv_import import (
     parse_csv_preview,
     parse_csv_full,
@@ -54,7 +55,9 @@ def upload():
                 "csv_import/upload.html", grouped_accounts=grouped_accounts
             )
 
-        payment_account_code = request.form.get("payment_account_code")
+        payment_account_code = normalize_account_code(
+            request.form.get("payment_account_code")
+        )
         if not payment_account_code:
             flash("取込先の口座を選択してください。", "danger")
             return render_template(
@@ -90,7 +93,9 @@ def mapping():
     import base64
 
     data_key = session.get("csv_data_key")
-    payment_account_code = session.get("csv_payment_account_code")
+    payment_account_code = normalize_account_code(
+        session.get("csv_payment_account_code")
+    )
     stored = load_import_data(data_key)
     if not stored or not payment_account_code:
         flash("CSVデータがありません。もう一度アップロードしてください。", "warning")
@@ -213,7 +218,9 @@ def mapping():
 def confirm():
     """Step 3: 確認して一括取り込み"""
     data_key = session.get("csv_data_key")
-    payment_account_code = session.get("csv_payment_account_code")
+    payment_account_code = normalize_account_code(
+        session.get("csv_payment_account_code")
+    )
     parsed = load_import_data(data_key)
     if not parsed or not payment_account_code:
         flash("データがありません。もう一度アップロードしてください。", "warning")
@@ -293,7 +300,9 @@ def reconcile():
     from app.services.reconciliation import find_matches
 
     data_key = session.get("csv_data_key")
-    payment_account_code = session.get("csv_payment_account_code")
+    payment_account_code = normalize_account_code(
+        session.get("csv_payment_account_code")
+    )
     parsed = load_import_data(data_key)
     if not parsed or not payment_account_code:
         return jsonify({"error": "データがありません"}), 400
@@ -309,7 +318,9 @@ def ai_reconcile():
     from app.services.reconciliation import find_matches, find_ai_matches
 
     data_key = session.get("csv_data_key")
-    payment_account_code = session.get("csv_payment_account_code")
+    payment_account_code = normalize_account_code(
+        session.get("csv_payment_account_code")
+    )
     parsed = load_import_data(data_key)
     if not parsed or not payment_account_code:
         return jsonify({"error": "データがありません"}), 400

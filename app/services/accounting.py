@@ -2,6 +2,7 @@
 
 from app.extensions import db
 from app.models.journal import JournalEntry, JournalEntryLine
+from app.services.account_codes import normalize_account_code
 
 
 def get_next_entry_number(user_id):
@@ -26,6 +27,8 @@ def create_cashbook_entry(user_id, date, transaction_type, payment_account_code,
         amount: 金額（正の整数）
         fiscal_period: 計上期間（None=日付の月で自動判定）
     """
+    payment_account_code = normalize_account_code(payment_account_code)
+    category_account_code = normalize_account_code(category_account_code)
     entry = JournalEntry(
         user_id=user_id,
         date=date,
@@ -78,6 +81,10 @@ def create_journal_entry(user_id, date, description, lines_data,
         source: 仕訳の入力元（"journal", "ai_receipt" 等）
         fiscal_period: 計上期間（None=日付の月で自動判定）
     """
+    lines_data = [
+        {**line_data, "account_code": normalize_account_code(line_data["account_code"])}
+        for line_data in lines_data
+    ]
     total_debit = sum(l["debit_amount"] for l in lines_data)
     total_credit = sum(l["credit_amount"] for l in lines_data)
     if total_debit != total_credit:
@@ -125,7 +132,8 @@ def create_transfer_entry(user_id, date, from_account_code, to_account_code,
         fiscal_period: 計上期間（None=日付の月で自動判定）
     """
     abs_amount = abs(amount)
-    debit_code, credit_code = to_account_code, from_account_code
+    debit_code = normalize_account_code(to_account_code)
+    credit_code = normalize_account_code(from_account_code)
     if amount < 0:
         debit_code, credit_code = credit_code, debit_code
 
@@ -174,7 +182,8 @@ def update_transfer_entry(entry, date, from_account_code, to_account_code,
 
     user_id = entry.user_id
     abs_amount = abs(amount)
-    debit_code, credit_code = to_account_code, from_account_code
+    debit_code = normalize_account_code(to_account_code)
+    credit_code = normalize_account_code(from_account_code)
     if amount < 0:
         debit_code, credit_code = credit_code, debit_code
 
@@ -202,6 +211,8 @@ def update_transfer_entry(entry, date, from_account_code, to_account_code,
 def update_cashbook_entry(entry, date, transaction_type, payment_account_code,
                           category_account_code, amount, description):
     """出納帳の仕訳を更新"""
+    payment_account_code = normalize_account_code(payment_account_code)
+    category_account_code = normalize_account_code(category_account_code)
     entry.date = date
     entry.description = description
 

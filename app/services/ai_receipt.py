@@ -13,6 +13,7 @@ from app.extensions import db
 from app.models.account import Account, AccountType
 from app.models.ai_config import UserAIConfig
 from app.models.journal import JournalEntry, JournalEntryLine
+from app.services.account_codes import normalize_account_code
 
 logger = logging.getLogger(__name__)
 
@@ -1292,7 +1293,7 @@ def _execute_agent_tool(user_id: int, name: str, args: dict) -> dict:
             raw_codes = [raw_codes]
         codes = []
         for c in raw_codes or []:
-            code = str(c).strip()
+            code = normalize_account_code(c)
             if code and code not in codes:
                 codes.append(code)
         if not codes:
@@ -1671,7 +1672,7 @@ def _parse_suggestions_list(user_id: int, raw_list: list) -> list[JournalSuggest
             continue
         lines = []
         for line in s.get("lines", []):
-            acode = str(line.get("account_code", ""))
+            acode = normalize_account_code(line.get("account_code", ""))
             if acode in valid_codes:
                 lines.append({
                     "account_code": acode,
@@ -2034,7 +2035,7 @@ def _run_agent_loop(
                                 user_id=user_id, is_active=True).all()
                         }
                         invalid = sorted({
-                            str(line.get("account_code", ""))
+                            normalize_account_code(line.get("account_code", ""))
                             for s in raw_sugg if isinstance(s, dict)
                             for line in s.get("lines", [])
                             if isinstance(line, dict)
@@ -2165,7 +2166,7 @@ def _legacy_analyze_and_suggest(user_id: int, image_bytes: bytes,
     for s in suggestions_raw:
         lines = []
         for line in s.get("lines", []):
-            acode = str(line.get("account_code", ""))
+            acode = normalize_account_code(line.get("account_code", ""))
             if acode in valid_codes:
                 lines.append({
                     "account_code": acode,
@@ -2306,6 +2307,7 @@ AI_SUGGEST_CATEGORIES_PROMPT = """あなたは日本の複式簿記の家計簿�
 def _get_payment_ledger_context(user_id: int, payment_account_code: str,
                                 limit: int = 100) -> str:
     """支払口座の元帳データをテキスト形式で返す（相手科目名つき）"""
+    payment_account_code = normalize_account_code(payment_account_code)
     account = Account.query.filter_by(
         user_id=user_id, code=payment_account_code
     ).first()
@@ -2377,6 +2379,7 @@ def suggest_categories_by_ai(user_id: int, payment_account_code: str,
     if not text_handler:
         raise ValueError(f"未対応のAIプロバイダーです: {provider}")
 
+    payment_account_code = normalize_account_code(payment_account_code)
     account = Account.query.filter_by(
         user_id=user_id, code=payment_account_code
     ).first()
@@ -2414,7 +2417,7 @@ def suggest_categories_by_ai(user_id: int, payment_account_code: str,
 
     for item in ai_results:
         idx = item.get("index")
-        acode = item.get("account_code")
+        acode = normalize_account_code(item.get("account_code"))
         if idx is None or acode is None or idx >= len(rows):
             continue
         acode = str(acode)

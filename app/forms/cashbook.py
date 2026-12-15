@@ -8,6 +8,8 @@ from wtforms import (
 )
 from wtforms.validators import DataRequired, NumberRange
 
+from app.services.account_codes import normalize_account_code
+
 
 class CashbookForm(FlaskForm):
     date = DateField("日付", validators=[DataRequired()])
@@ -24,10 +26,12 @@ class CashbookForm(FlaskForm):
         validators=[DataRequired()],
     )
     payment_account_code = StringField(
-        "支払元 / 入金先", validators=[DataRequired()]
+        "支払元 / 入金先", validators=[DataRequired()],
+        filters=[normalize_account_code],
     )
     category_account_code = StringField(
-        "費目", validators=[DataRequired()]
+        "費目", validators=[DataRequired()],
+        filters=[normalize_account_code],
     )
     amount = IntegerField(
         "金額", validators=[DataRequired(message="金額を入力してください。")]

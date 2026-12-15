@@ -8,6 +8,7 @@ from app.services.clock import today as app_today
 from app.extensions import db
 from app.models.account import Account
 from app.models.journal import JournalEntry, JournalEntryLine
+from app.services.account_codes import normalize_account_code
 
 # 照合対象とする日付差の上限（これを超えると unmatched 扱い）
 MATCH_DATE_TOLERANCE = 7
@@ -49,6 +50,7 @@ def find_matches(user_id, payment_account_code, csv_rows):
                 date, csv_count, csv_total, journal_count, journal_total,
                 diff_amount, has_discrepancy
     """
+    payment_account_code = normalize_account_code(payment_account_code)
     if not csv_rows:
         return {"csv_results": [], "journal_only": [], "daily_summary": []}
 

@@ -14,6 +14,7 @@ from app.models.ai_draft import AIDraft
 from app.models.journal import JournalEntry
 from app.models.voucher import Voucher
 from app.services.accounting import create_journal_entry
+from app.services.account_codes import normalize_account_code
 from app.services.audit import (
     get_submitted_account_codes,
     is_entry_locked_for_owner,
@@ -182,7 +183,7 @@ def create_journal(user_id, data: dict, *, client_key=None) -> JournalEntry:
 
     lines_data = []
     for i, line in enumerate(lines):
-        account_code = line.get("account_code")
+        account_code = normalize_account_code(line.get("account_code"))
         if not account_code:
             raise ApiError(f"lines[{i}].account_code は必須です。")
         lines_data.append({
@@ -536,6 +537,7 @@ def reconcile_csv(user_id, payment_account_code, raw_bytes, *,
     )
     from app.services.reconciliation import find_matches
 
+    payment_account_code = normalize_account_code(payment_account_code)
     if not payment_account_code:
         raise ApiError("payment_account_code は必須です。")
     if not raw_bytes:
@@ -625,6 +627,7 @@ def import_csv_rows(user_id, payment_account_code, rows, *,
     """
     from app.services.import_ops import import_rows
 
+    payment_account_code = normalize_account_code(payment_account_code)
     if not payment_account_code:
         raise ApiError("payment_account_code は必須です。")
     if not rows or not isinstance(rows, list):

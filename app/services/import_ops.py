@@ -15,6 +15,7 @@ from datetime import date as date_type
 from app.extensions import db
 from app.models.account import Account, AccountType
 from app.services.accounting import create_cashbook_entry, create_transfer_entry
+from app.services.account_codes import normalize_account_code
 from app.services.audit import get_submitted_account_codes
 from app.services.clock import today as app_today
 from app.services.fiscal import (
@@ -43,6 +44,7 @@ def import_rows(user_id, payment_account_code, rows, *, source="csv",
     Returns:
         dict: ``imported`` / ``skipped`` / ``capital_count`` / ``batch_id``。
     """
+    payment_account_code = normalize_account_code(payment_account_code)
     asset_type = AccountType.query.filter_by(code="asset").first()
     liability_type = AccountType.query.filter_by(code="liability").first()
     transfer_type_ids = set()
@@ -89,7 +91,7 @@ def import_rows(user_id, payment_account_code, rows, *, source="csv",
         except (ValueError, TypeError):
             skipped += 1
             continue
-        category_code = row.get("category_code") or ""
+        category_code = normalize_account_code(row.get("category_code"))
 
         if not category_code or (deposit == 0 and withdrawal == 0):
             skipped += 1

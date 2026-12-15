@@ -9,6 +9,7 @@ from app.extensions import db
 from app.models.account import Account, AccountType
 from app.models.ai_config import UserAIConfig
 from app.services.audit import get_effective_user_id
+from app.services.account_codes import normalize_account_code
 from app.services.import_ops import import_rows
 from app.services.ofx_import import parse_ofx
 from app.services.fiscal import (
@@ -31,7 +32,9 @@ def upload():
 
     if request.method == "POST":
         ofx_file = request.files.get("ofx_file")
-        payment_account_code = request.form.get("payment_account_code")
+        payment_account_code = normalize_account_code(
+            request.form.get("payment_account_code")
+        )
 
         if not ofx_file or not ofx_file.filename:
             flash("OFXファイルを選択してください。", "danger")
@@ -91,7 +94,9 @@ def upload():
 def confirm():
     """Step 2: 確認して一括取り込み"""
     data_key = session.get("ofx_data_key")
-    payment_account_code = session.get("ofx_payment_account_code")
+    payment_account_code = normalize_account_code(
+        session.get("ofx_payment_account_code")
+    )
     parsed = load_import_data(data_key)
 
     if not parsed or not payment_account_code:

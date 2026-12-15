@@ -1,4 +1,7 @@
+from sqlalchemy.orm import validates
+
 from app.extensions import db
+from app.services.account_codes import normalize_account_code
 
 
 class AccountType(db.Model):
@@ -44,6 +47,12 @@ class Account(db.Model):
     journal_lines = db.relationship(
         "JournalEntryLine", backref="account", lazy="dynamic"
     )
+
+    @validates("code", "parent_account_code")
+    def _normalize_code(self, key, value):
+        if value is None:
+            return None
+        return normalize_account_code(value)
 
     def __repr__(self):
         return f"<Account {self.code} {self.name}>"

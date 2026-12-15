@@ -21,6 +21,7 @@ from app.models.user import User
 from app.services.audit import get_effective_user_id, get_submitted_account_codes
 from app.services.ai_receipt import analyze_and_suggest
 from app.services.accounting import create_journal_entry
+from app.services.account_codes import normalize_account_code
 from app.services.fiscal import check_period_open_for_new, get_closed_periods_map, get_restricted_before_year
 from app.services.image import serve_image
 from app.services.storage import (
@@ -546,7 +547,7 @@ def drafts_quick_accept(draft_id):
 
     lines_data = [
         {
-            "account_code": line["account_code"],
+            "account_code": normalize_account_code(line["account_code"]),
             "debit_amount": int(line.get("debit_amount", 0) or 0),
             "credit_amount": int(line.get("credit_amount", 0) or 0),
             "description": line.get("description", ""),
@@ -691,10 +692,12 @@ def review():
 
         if mode == "simple":
             amount = request.form.get("amount", 0, type=int)
-            category_code = request.form.get("category_account_code", "")
-            pay_account_code = request.form.get(
-                "payment_account_code", ""
+            category_code = normalize_account_code(
+                request.form.get("category_account_code", "")
             )
+            pay_account_code = normalize_account_code(request.form.get(
+                "payment_account_code", ""
+            ))
 
             if amount <= 0 or not category_code or not pay_account_code:
                 flash("金額・費目・支払元を入力してください。", "danger")
@@ -742,7 +745,7 @@ def review():
 
             lines_data = [
                 {
-                    "account_code": line["account_code"],
+                    "account_code": normalize_account_code(line["account_code"]),
                     "debit_amount": int(line.get("debit_amount", 0) or 0),
                     "credit_amount": int(line.get("credit_amount", 0) or 0),
                     "description": line.get("description", ""),

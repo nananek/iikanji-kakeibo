@@ -22,6 +22,7 @@ from app.services.ai_receipt import (
     _clamp_max_turns,
 )
 from app.views.accounts import TAX_CATEGORIES
+from app.services.account_codes import normalize_account_code
 from app.models.fiscal import FiscalClose
 from app.services.mail import send_email
 from app.services.fiscal import (
@@ -988,7 +989,10 @@ def audit_accounts_save(grant_id):
         flash("提出済みのため公開科目を変更できません。", "danger")
         return redirect(url_for("settings.audit_accounts", grant_id=grant_id))
 
-    selected_codes = set(request.form.getlist("account_codes"))
+    selected_codes = {
+        normalize_account_code(c) for c in request.form.getlist("account_codes")
+    }
+    selected_codes.discard("")
 
     # 事業主は常に含める
     proprietor = Account.query.filter_by(
@@ -1075,7 +1079,7 @@ def tax_form_save_mappings():
 
     for key, value in request.form.items():
         if key.startswith("mapping_") and value:
-            account_code = key.replace("mapping_", "")
+            account_code = normalize_account_code(key.replace("mapping_", ""))
             mapping_data.append({
                 "account_code": account_code,
                 "field_id": value,

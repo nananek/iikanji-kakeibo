@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 
+from sqlalchemy.orm import validates
+
 from app.extensions import db
+from app.services.account_codes import normalize_account_code
 
 
 class JournalEntry(db.Model):
@@ -84,6 +87,10 @@ class JournalEntryLine(db.Model):
             name="fk_jel_account",
         ),
     )
+
+    @validates("account_code")
+    def _normalize_account_code(self, key, value):
+        return normalize_account_code(value)
 
     def __repr__(self):
         return f"<JournalEntryLine {self.account_code} D:{self.debit_amount} C:{self.credit_amount}>"

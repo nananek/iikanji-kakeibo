@@ -95,6 +95,7 @@
 | ファイル | 責務 |
 |---------|------|
 | accounting.py | 仕訳自動生成（出納帳→仕訳変換、振替、直接仕訳） |
+| account_codes.py | 勘定科目コードの正規化（英小文字化・頭の0省略）・許可文字定義 |
 | api_ops.py | REST API / MCP 共通の業務操作（仕訳・証憑・レポート、CSV照合/取込、request 非依存） |
 | import_ops.py | 取込確認画面 / MCP 共通の一括仕訳化 (CSV/OFX/Web) |
 | clock.py | アプリ基準タイムゾーン (`APP_TIMEZONE`) の today()/now() |
@@ -204,6 +205,10 @@
 - revision ID は `NNN_snake_case` 形式（例: `010_system_role`）
 - `down_revision` は前のマイグレーションの `revision` 値と**完全一致**させること
 - 起動時に `flask db upgrade` が自動実行される (entrypoint.py)
+
+### 勘定科目コード
+- 許可文字は `0-9a-z.-`（10文字以内）。`app/services/account_codes.py` の `normalize_account_code()` で前後空白除去・小文字化・頭の `0` 省略（全 0 は `"0"`）を行う
+- 科目の作成/更新だけでなく、仕訳・出納帳・医療費・AI仕訳・CSV/OFX/Web取込・REST API・MCP・設定の科目コード入力/参照はすべて正規化を通す。モデル（Account / JournalEntryLine / AuditGrantAccount / TaxFormMapping）にも `@validates` で書き込み時の正規化を置く
 
 ### テンプレート
 - HTML の `<form>` はネストできない。外側に `<form>` がある場合、個別のPOSTは JS で動的に form を生成して submit する

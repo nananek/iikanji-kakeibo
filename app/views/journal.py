@@ -11,6 +11,7 @@ from app.models.account import Account
 from app.models.journal import JournalEntry, JournalEntryLine
 from app.forms.journal import JournalForm
 from app.services.accounting import create_journal_entry, get_next_entry_number
+from app.services.account_codes import normalize_account_code
 from app.services.fiscal import check_entry_modifiable, check_period_open_for_new, get_effective_period, adjust_date_for_fiscal_period, get_closed_periods_map, get_restricted_before_year, is_period_locked
 from app.services.audit import (
     get_effective_user_id, get_allowed_account_codes, get_submitted_account_codes,
@@ -144,7 +145,7 @@ def new():
         parsed = []
         for line in lines_data:
             parsed.append({
-                "account_code": line["account_code"],
+                "account_code": normalize_account_code(line["account_code"]),
                 "debit_amount": int(line.get("debit_amount", 0) or 0),
                 "credit_amount": int(line.get("credit_amount", 0) or 0),
                 "description": line.get("description", ""),
@@ -233,7 +234,7 @@ def edit(entry_id):
         # Lv2: 事業主行をスキップして公開科目のみ受け入れ
         parsed = []
         for line in lines_data:
-            acode = line["account_code"]
+            acode = normalize_account_code(line["account_code"])
             if allowed_codes is not None and proprietor_code and acode == proprietor_code:
                 continue
             parsed.append({
@@ -565,7 +566,7 @@ def edit_api(entry_id):
 
     parsed = []
     for line in lines_data:
-        acode = line["account_code"]
+        acode = normalize_account_code(line["account_code"])
         # Lv2: 事業主行はスキップ（非公開行はDBに保持）
         if allowed_codes is not None and proprietor_code and acode == proprietor_code:
             continue
@@ -706,7 +707,7 @@ def create_api():
 
     parsed = []
     for line in lines_data:
-        acode = line.get("account_code")
+        acode = normalize_account_code(line.get("account_code"))
         if not acode:
             continue
         parsed.append({
@@ -990,7 +991,7 @@ def suggest_categories():
         return jsonify({}), 400
 
     descriptions = data.get("descriptions", [])
-    payment_account_code = data.get("payment_account_code")
+    payment_account_code = normalize_account_code(data.get("payment_account_code"))
     if not descriptions:
         return jsonify({})
 
@@ -1043,7 +1044,7 @@ def ai_suggest_categories():
     if not data:
         return jsonify({"error": "リクエストが不正です。"}), 400
 
-    payment_account_code = data.get("payment_account_code")
+    payment_account_code = normalize_account_code(data.get("payment_account_code"))
     rows = data.get("rows", [])
     if not payment_account_code or not rows:
         return jsonify({"error": "取込先口座と取引データが必要です。"}), 400

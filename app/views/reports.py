@@ -18,6 +18,7 @@ from app.services.tax import (
 )
 from flask_login import current_user as _current_user
 from app.services.audit import get_effective_user_id, get_allowed_account_codes, mask_account_name, is_entry_locked_for_owner
+from app.services.account_codes import normalize_account_code
 from app.services.fiscal import check_entry_modifiable, period_range_filter, get_closed_period
 from app.services.balance_cache import get_cached_balances
 from app.views.helpers import get_grouped_accounts, csv_safe
@@ -627,7 +628,7 @@ def ledger():
     else:
         pf = request.args.get("pf", 0, type=int)
         pt = request.args.get("pt", 15, type=int)
-    account_code = request.args.get("account_code", "")
+    account_code = normalize_account_code(request.args.get("account_code", ""))
     sort_order = request.args.get("sort", _current_user.get_pref("ledger_sort_order", "asc"))
     if sort_order not in ("asc", "desc"):
         sort_order = "asc"

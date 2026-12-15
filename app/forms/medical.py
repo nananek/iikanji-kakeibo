@@ -2,6 +2,8 @@ from flask_wtf import FlaskForm
 from wtforms import DateField, StringField, IntegerField, SubmitField
 from wtforms.validators import DataRequired, NumberRange, Optional
 
+from app.services.account_codes import normalize_account_code
+
 
 class MedicalExpenseForm(FlaskForm):
     date = DateField("支払日", validators=[DataRequired()])
@@ -16,6 +18,7 @@ class MedicalExpenseForm(FlaskForm):
         "保険等で補填される金額", default=0, validators=[Optional(), NumberRange(min=0)]
     )
     payment_account_code = StringField(
-        "支払元", validators=[DataRequired()]
+        "支払元", validators=[DataRequired()],
+        filters=[normalize_account_code],
     )
     submit = SubmitField("登録")

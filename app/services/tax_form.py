@@ -8,6 +8,7 @@ from app.extensions import db
 from app.models.tax_form import TaxFormField, TaxFormMapping
 from app.models.account import Account, AccountType
 from app.models.journal import JournalEntry, JournalEntryLine
+from app.services.account_codes import normalize_account_code
 
 
 def get_form_fields(form_type="general"):
@@ -67,6 +68,7 @@ def set_mapping(user_id, account_code, field_id):
     1科目は1つのform_typeにのみ所属できる。
     他form_typeの同一科目マッピングは自動削除される。
     """
+    account_code = normalize_account_code(account_code)
     # 既存マッピングを全form_typeから削除
     TaxFormMapping.query.filter_by(
         user_id=user_id, account_code=account_code,
@@ -81,6 +83,7 @@ def set_mapping(user_id, account_code, field_id):
 
 def remove_mapping(user_id, account_code, form_type="general"):
     """科目のマッピングを削除（form_typeスコープ）"""
+    account_code = normalize_account_code(account_code)
     mappings = (
         TaxFormMapping.query
         .join(TaxFormField)
@@ -126,7 +129,7 @@ def bulk_create_accounts(user_id, field_ids):
     ) or 0
 
     for field in fields:
-        code = field.suggested_code
+        code = normalize_account_code(field.suggested_code)
         if code in existing_codes:
             # 科目コードが既存の場合、マッピングだけ設定
             if field.id not in existing_mappings:
@@ -474,7 +477,7 @@ def save_mappings(user_id, mapping_data, form_type="general"):
     # 新しいマッピング対象の科目コードを収集
     new_items = []
     for item in mapping_data:
-        code = item.get("account_code")
+        code = normalize_account_code(item.get("account_code"))
         field_id = item.get("field_id")
         if code and field_id:
             new_items.append((code, int(field_id)))

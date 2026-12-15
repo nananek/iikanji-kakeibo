@@ -1,4 +1,7 @@
+from sqlalchemy.orm import validates
+
 from app.extensions import db
+from app.services.account_codes import normalize_account_code
 
 
 class TaxFormField(db.Model):
@@ -44,3 +47,7 @@ class TaxFormMapping(db.Model):
     user_id = db.Column(db.Integer, nullable=False)
     account_code = db.Column(db.String(10), nullable=False)
     field_id = db.Column(db.Integer, db.ForeignKey("tax_form_fields.id"), nullable=False)
+
+    @validates("account_code")
+    def _normalize_account_code(self, key, value):
+        return normalize_account_code(value)
