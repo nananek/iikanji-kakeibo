@@ -289,3 +289,96 @@ class TestValuationBalanceSheet:
         html = resp.get_data(as_text=True)
         assert "つみたてNISA引当金" in html
         assert "普通預金" not in html
+
+
+class TestValuationTrialBalance:
+    def _setup(self, db, user, account_types):
+        _add_valuation(db, user, account_types, "1070", "つみたてNISA引当金", "1020")
+        _add_valuation(db, user, account_types, "1080", "別引当金", "1020")
+
+    def test_trial_balance_nests_valuation_rows(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        self._setup(db, user, account_types)
+        make_journal(db, user.id, "1020", "4010", 100000,
+                     entry_date=date(2026, 5, 1), source="cashbook")
+        make_journal(db, user.id, "5010", "1070", 30000,
+                     entry_date=date(2026, 5, 2), source="cashbook")
+        make_journal(db, user.id, "5010", "1080", 10000,
+                     entry_date=date(2026, 5, 3), source="cashbook")
+
+        resp = logged_in_client.get("/reports/balance?year=2026&pf=0&pt=15")
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+        i_parent = html.index("普通預金")
+        i_gross = html.index("本来の残高")
+        i_v1 = html.index("つみたてNISA引当金")
+        i_v2 = html.index("別引当金")
+        assert i_parent < i_gross < i_v1 < i_v2
+        # 親行は実質残高 60,000（借方 100,000 / 貸方 40,000）
+        assert "&yen;60,000" in html
+        assert "&yen;100,000" in html
+        assert "-&yen;30,000" in html
+        assert "-&yen;10,000" in html
+        # 資産小計は実質残高の合計
+        i_sub = html.index("資産 小計")
+        assert "&yen;60,000" in html[i_sub:i_sub + 500]
+
+    def test_zero_balance_parent_still_wraps_children(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        self._setup(db, user, account_types)
+        make_journal(db, user.id, "5010", "1070", 30000,
+                     entry_date=date(2026, 5, 2), source="cashbook")
+        make_journal(db, user.id, "5010", "1080", 10000,
+                     entry_date=date(2026, 5, 3), source="cashbook")
+        resp = logged_in_client.get("/reports/balance?year=2026&pf=0&pt=15")
+        html = resp.get_data(as_text=True)
+        assert html.index("普通預金") < html.index("つみたてNISA引当金")
+        assert "つみたてNISA引当金" in html
+        # 親自身の動きが無いので「本来の残高」行は出さない
+        assert "本来の残高" not in html
+        assert "-&yen;30,000" in html
+
+    def test_valuation_without_movements_is_not_nested(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        _add_valuation(db, user, account_types, "1070", "つみたてNISA引当金", "1020")
+        make_journal(db, user.id, "1020", "4010", 100000,
+                     entry_date=date(2026, 5, 1), source="cashbook")
+        resp = logged_in_client.get("/reports/balance?year=2026&pf=0&pt=15")
+        html = resp.get_data(as_text=True)
+        assert "普通預金" in html
+        assert "つみたてNISA引当金" not in html
+        assert "本来の残高" not in html
+
+    def test_hidden_parent_does_not_leak_name(
+        self, db, client, user, auditor, accounts, account_types
+    ):
+        from app.models.audit import AuditGrant, AuditGrantAccount
+
+        _add_valuation(db, user, account_types, "1070", "つみたてNISA引当金", "1020")
+        make_journal(db, user.id, "1020", "4010", 100000,
+                     entry_date=date(2026, 5, 1), source="cashbook")
+        make_journal(db, user.id, "5010", "1070", 30000,
+                     entry_date=date(2026, 5, 2), source="cashbook")
+        grant = AuditGrant(
+            owner_user_id=user.id, auditor_user_id=auditor.id,
+            permission_level=2, status="active",
+        )
+        db.session.add(grant)
+        db.session.flush()
+        db.session.add(AuditGrantAccount(
+            audit_grant_id=grant.id, account_user_id=user.id,
+            account_code="1070",
+        ))
+        db.session.commit()
+        with client.session_transaction() as sess:
+            sess["_user_id"] = str(auditor.id)
+            sess["acting_as_user_id"] = user.id
+            sess["acting_as_permission_level"] = 2
+        resp = client.get("/reports/balance?year=2026&pf=0&pt=15")
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+        assert "つみたてNISA引当金" in html
+        assert "普通預金" not in html

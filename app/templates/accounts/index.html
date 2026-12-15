@@ -98,7 +98,9 @@
         <div class="row mb-3">
           <div class="col-5">
             <label class="form-label">科目コード</label>
-            <input type="text" class="form-control" x-model="code" :readonly="codeReadOnly" maxlength="10">
+            <input type="text" class="form-control" x-model="code" :readonly="codeReadOnly" maxlength="10"
+                   autocapitalize="none" autocorrect="off" spellcheck="false"
+                   @input="code = code.toLowerCase()">
           </div>
           <div class="col-7">
             <label class="form-label">科目名</label>

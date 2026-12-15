@@ -121,6 +121,31 @@
             &yen;{{ "{:,}".format(item.balance|int) }}
           </td>
         </tr>
+        {% if item.details %}
+          {% for d in item.details %}
+          <tr class="text-muted small">
+            <td class="d-mobile-none">{% if not d.label %}{{ d.account.code }}{% endif %}</td>
+            <td class="ps-4">
+              {% if d.label %}
+                {{ d.label }}
+              {% else %}
+                <a href="{{ url_for('reports.ledger', year=year, account_code=d.account.code, pf=pf, pt=pt) }}"
+                   class="text-decoration-none text-muted">
+                  {{ d.account.name }}
+                </a>
+              {% endif %}
+            </td>
+            <td class="text-end d-mobile-none {% if d.opening < 0 %}text-danger{% endif %}">
+              {% if d.opening %}{% if d.opening < 0 %}-{% endif %}&yen;{{ "{:,}".format(d.opening|abs|int) }}{% endif %}
+            </td>
+            <td class="text-end">&yen;{{ "{:,}".format(d.debit|int) }}</td>
+            <td class="text-end">&yen;{{ "{:,}".format(d.credit|int) }}</td>
+            <td class="text-end {% if d.balance < 0 %}text-danger{% endif %}">
+              {% if d.balance < 0 %}-{% endif %}&yen;{{ "{:,}".format(d.balance|abs|int) }}
+            </td>
+          </tr>
+          {% endfor %}
+        {% endif %}
         {% set ns.type_opening = ns.type_opening + item.opening|int %}
         {% set ns.type_debit = ns.type_debit + item.debit|int %}
         {% set ns.type_credit = ns.type_credit + item.credit|int %}

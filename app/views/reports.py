@@ -107,6 +107,7 @@ def balance():
     if use_cache:
         cache = get_cached_balances(user_id, year, pf - 1)
 
+    rows = {}
     for account in accounts:
         is_pl = account.account_type.code in pl_type_codes
         is_bs = account.account_type.code in bs_type_codes
@@ -181,13 +182,64 @@ def balance():
             ytd_expense += balance_amount
 
         if period_debit != 0 or period_credit != 0 or opening != 0:
-            balances.append({
+            rows[account.code] = {
                 "account": account,
                 "opening": opening,
                 "debit": period_debit,
                 "credit": period_credit,
                 "balance": balance_amount,
-            })
+            }
+
+    # 資産の部の評価勘定 (引当金) は親科目の下に入れ子にする。
+    # 親行は「本来の残高 + 評価勘定」の合計、内訳行はそれぞれの金額を出す。
+    asset_accounts = [
+        a for a in accounts if a.account_type.code == "asset"
+    ]
+    asset_by_code = {a.code: a for a in asset_accounts}
+    valuation_children = {}
+    linked_codes = set()
+    for acct in asset_accounts:
+        parent_code = acct.parent_account_code
+        parent = asset_by_code.get(parent_code) if parent_code else None
+        if parent is None or parent_code == acct.code or parent.parent_account_code:
+            continue
+        valuation_children.setdefault(parent_code, []).append(acct)
+        linked_codes.add(acct.code)
+
+    emitted = set()
+    for account in accounts:
+        code = account.code
+        if code in emitted or code in linked_codes:
+            continue
+        children = valuation_children.get(code, [])
+        child_rows = [rows[c.code] for c in children if c.code in rows]
+        own_row = rows.get(code)
+        if not child_rows:
+            if own_row is not None:
+                balances.append({**own_row, "details": []})
+            continue
+
+        base = own_row or {
+            "account": account,
+            "opening": 0,
+            "debit": 0,
+            "credit": 0,
+            "balance": 0,
+        }
+        details = []
+        if own_row is not None:
+            details.append({**own_row, "label": "本来の残高"})
+        for child_row in child_rows:
+            details.append({**child_row, "label": None})
+        balances.append({
+            "account": account,
+            "opening": base["opening"] + sum(r["opening"] for r in child_rows),
+            "debit": base["debit"] + sum(r["debit"] for r in child_rows),
+            "credit": base["credit"] + sum(r["credit"] for r in child_rows),
+            "balance": base["balance"] + sum(r["balance"] for r in child_rows),
+            "details": details,
+        })
+        emitted.update(c.code for c in children)
 
     net_income = total_revenue - total_expense
     ytd_net_income = ytd_revenue - ytd_expense

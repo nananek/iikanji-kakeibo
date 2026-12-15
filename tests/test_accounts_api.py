@@ -161,6 +161,107 @@ class TestApiCreate:
         assert "科目区分は必須" in resp.get_json()["error"]
 
 
+class TestAccountCodeNormalization:
+    """科目コードは英小文字・数字・-・. を許容し、大文字は小文字、頭の 0 は落とす"""
+
+    def _create(self, client, code, type_id, name="テスト科目"):
+        return client.post(
+            "/accounts/api/new",
+            data=json.dumps({
+                "code": code, "name": name, "account_type_id": type_id,
+            }),
+            content_type="application/json",
+        )
+
+    def test_create_lowercases_and_strips_leading_zeros(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        resp = self._create(logged_in_client, "00A-1.B",
+                            account_types["asset"].id)
+        assert resp.status_code == 200
+        assert Account.query.filter_by(
+            user_id=user.id, code="a-1.b"
+        ).first() is not None
+
+        resp = self._create(logged_in_client, "0042",
+                            account_types["asset"].id, name="番号")
+        assert resp.status_code == 200
+        assert Account.query.filter_by(
+            user_id=user.id, code="42"
+        ).first() is not None
+
+    def test_create_all_zeros_becomes_zero(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        resp = self._create(logged_in_client, "000",
+                            account_types["asset"].id)
+        assert resp.status_code == 200
+        assert Account.query.filter_by(user_id=user.id, code="0").first() is not None
+
+    def test_create_rejects_disallowed_characters(
+        self, db, logged_in_client, accounts, account_types
+    ):
+        for bad in ("10_1", "10 1", "あ1", "10/1"):
+            resp = self._create(logged_in_client, bad, account_types["asset"].id)
+            assert resp.status_code == 400, bad
+            assert "科目コード" in resp.get_json()["error"]
+
+    def test_create_duplicate_after_normalization(
+        self, db, logged_in_client, accounts, account_types
+    ):
+        resp = self._create(logged_in_client, "01010",
+                            account_types["asset"].id)
+        assert resp.status_code == 400
+        assert "既に使われています" in resp.get_json()["error"]
+
+    def test_update_normalizes_and_follows_valuation_link(
+        self, db, logged_in_client, user, accounts, account_types
+    ):
+        resp = self._create(logged_in_client, "0010A",
+                            account_types["asset"].id, name="親")
+        assert resp.status_code == 200
+        resp = self._create(logged_in_client, "0010B",
+                            account_types["asset"].id, name="子")
+        assert resp.status_code == 200
+        resp = logged_in_client.post(
+            "/accounts/api/10b",
+            data=json.dumps({
+                "code": "0010B", "name": "子", "is_active": True,
+                "parent_account_code": "10a",
+            }),
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+
+        # 親のコードを大文字・頭ゼロ付きで更新 → 正規化 + 子のリンクも追従
+        resp = logged_in_client.post(
+            "/accounts/api/10a",
+            data=json.dumps({
+                "code": "00B.C", "name": "親", "is_active": True,
+            }),
+            content_type="application/json",
+        )
+        assert resp.status_code == 200
+        db.session.expire_all()
+        parent = Account.query.filter_by(user_id=user.id, code="b.c").first()
+        child = Account.query.filter_by(user_id=user.id, code="10b").first()
+        assert parent is not None
+        assert child.parent_account_code == "b.c"
+
+    def test_update_rejects_disallowed_characters(
+        self, db, logged_in_client, accounts
+    ):
+        resp = logged_in_client.post(
+            "/accounts/api/5010",
+            data=json.dumps({
+                "code": "50_10", "name": "食費", "is_active": True,
+            }),
+            content_type="application/json",
+        )
+        assert resp.status_code == 400
+        assert "科目コード" in resp.get_json()["error"]
+
+
 class TestApiUpdate:
     """POST /accounts/api/<code> — 科目更新"""
 

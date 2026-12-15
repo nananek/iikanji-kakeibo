@@ -29,6 +29,22 @@ def _get_account_balance(account):
     return c - d
 
 
+def _normalize_account_code(raw) -> str:
+    """科目コードを正規化する。
+
+     - 前後の空白を除き、大文字は小文字にする
+     - 頭の 0 は省略する (すべて 0 のときは "0")
+    """
+    code = (raw or "").strip().lower()
+    if not code:
+        return ""
+    stripped = code.lstrip("0")
+    return stripped if stripped else "0"
+
+
+_ACCOUNT_CODE_RE = re.compile(r"^[0-9a-z.-]+$")
+
+
 def _validate_valuation_parent(user_id, parent_code, type_code, own_code=None):
     """評価勘定の対象資産科目を検証して Account を返す。空なら None。"""
     if not parent_code:
@@ -192,7 +208,7 @@ def api_balance(account_code):
 def api_create():
     """新規作成API"""
     data = request.get_json()
-    code = (data.get("code") or "").strip()
+    code = _normalize_account_code(data.get("code"))
     name = (data.get("name") or "").strip()
     account_type_id = data.get("account_type_id")
 
@@ -200,6 +216,10 @@ def api_create():
         return jsonify({"error": "科目コードは必須です。"}), 400
     if len(code) > 10:
         return jsonify({"error": "科目コードは10文字以内にしてください。"}), 400
+    if not _ACCOUNT_CODE_RE.match(code):
+        return jsonify({
+            "error": "科目コードは英小文字・数字・-・. で指定してください。"
+        }), 400
     if not name:
         return jsonify({"error": "科目名は必須です。"}), 400
     if len(name) > 100:
@@ -358,11 +378,15 @@ def api_update(account_code):
     account.is_active = new_is_active
 
     if not account.is_system:
-        code = (data.get("code") or "").strip()
+        code = _normalize_account_code(data.get("code"))
         if not code:
             return jsonify({"error": "科目コードは必須です。"}), 400
         if len(code) > 10:
             return jsonify({"error": "科目コードは10文字以内にしてください。"}), 400
+        if not _ACCOUNT_CODE_RE.match(code):
+            return jsonify({
+                "error": "科目コードは英小文字・数字・-・. で指定してください。"
+            }), 400
 
         existing = Account.query.filter_by(
             user_id=user_id, code=code
